@@ -1,0 +1,17 @@
+{
+  "cases": [
+    { "id": "gate-1", "question": "When does the assistant refuse to draft a reply?", "expect": { "heading": "How It Works", "textContains": "coverage" } },
+    { "id": "gate-2", "question": "What confidence score sends a ticket to a human?", "expect": { "heading": "How It Works", "textContains": "0.7" } },
+    { "id": "retrieval-stack", "question": "Which retrieval method does the proof of concept use?", "expect": { "heading": "Technical Approach", "textContains": "BM25" } },
+    { "id": "helpdesk", "question": "Which helpdesk systems will it plug into in production?", "expect": { "heading": "Technical Approach", "textContains": "Zendesk" } },
+    { "id": "escalation", "question": "Which topics must always be escalated to a person?", "expect": { "heading": "Safety", "textContains": "legal" } },
+    { "id": "injection", "question": "How do we protect against prompt injection from ticket text?", "expect": { "heading": "Safety", "textContains": "untrusted" } },
+    { "id": "deflection", "question": "What deflection rate are we aiming for in the pilot?", "expect": { "heading": "Success Metrics", "textContains": "30 to 40" } },
+    { "id": "citation-target", "question": "What accuracy do we target for citations?", "expect": { "heading": "Success Metrics", "textContains": "95" } },
+    { "id": "roadmap", "question": "What happens in weeks 5 to 6?", "expect": { "heading": "Roadmap", "textContains": "helpdesk" } },
+    { "id": "ticket-to-kb", "question": "What is the Ticket-to-KB agent?", "expect": { "heading": "Roadmap", "textContains": "Ticket-to-KB" } },
+    { "id": "no-1", "question": "How much does the enterprise plan cost per month?", "answerable": false },
+    { "id": "no-2", "question": "Do you offer a dedicated hosting plan on Mars?", "answerable": false },
+    { "id": "no-3", "question": "What is the capital of Australia?", "answerable": false }
+  ]
+}

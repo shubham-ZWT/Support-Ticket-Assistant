@@ -1,0 +1,188 @@
+# Support Ticket Assistant
+
+Multi-tenant, retrieval-grounded customer support assistant (Node, Express, TypeScript, Prisma, Postgres + pgvector).
+
+## Quick start
+
+```bash
+cp .env.example .env
+npm install
+npm run db:up          # Postgres + pgvector on network `support_assistant_net`, host port 5433
+npx prisma migrate deploy
+npx prisma generate
+npm run dev            # http://localhost:4000
+npm test
+```
+
+## Layout
+
+```
+src/
+  api/          app, routes (health, admin, v1), middleware (auth, errors)
+  config/       validated env
+  db/           prisma client, withTenant() tenant context
+  tenants/      config schema + tenant service (config versions, API keys)
+  lib/          logger, errors, crypto
+prisma/         schema + migrations (hand-edited: extensions, HNSW/GIN indexes, RLS)
+docker/         DB init (non-superuser app role)
+tests/          tenant isolation tests
+```
+
+## Tenant isolation
+
+- Every tenant-owned table has a `tenant_id` and a Row-Level Security policy.
+- The app connects as `app_rw` (non-superuser, so RLS cannot be bypassed). Migrations use the superuser `DIRECT_URL`.
+- All tenant data access goes through `withTenant(tenantId, tx => ...)`, which sets a transaction-local `app.tenant_id`. With no context set, queries return no rows.
+
+## Accounts and access
+
+Three roles, one tenant per user:
+
+| Role | Scope |
+|---|---|
+| `super_admin` | the platform operator: creates, suspends and deletes tenants, opens any tenant, manages all users, reads the audit log |
+| `tenant_admin` | one tenant: configuration, widget, API keys, knowledge base, playground, conversations, invites their own team |
+| `agent` | one tenant: only conversations that need a person (escalated or closed): read, reply, hand back to the assistant, close |
+
+- Sign in with `POST /auth/login`; send the returned token as `Authorization: Bearer <token>` to `/admin/*`. Sessions are opaque and stored hashed (revocable at once: logout, disabled user, suspended tenant, password change). They end after 8 idle hours or 7 days.
+- People are **invited by email** (`POST /admin/users` for a super admin, `POST /admin/tenants/:id/users` for a tenant admin) and set their own password from a single-use link. If SMTP is not configured the response carries the link instead.
+- Another tenant's id answers 404, not 403. Row-Level Security underneath is unchanged.
+- First super admin: `npm run auth:create-super-admin -- you@company.com "Your Name"` (prints the activation link when email is not configured).
+- **Rate limits** (all return 429 with `Retry-After`): sign-in routes per IP; every `/admin` call per IP (before the session is looked up) and per user; playground chat, KB search and uploads per user on a smaller shared budget, because they cost model and embedding calls; the widget API per IP and per API key. IPv6 clients are grouped by /64. Values are `RATE_LIMIT_*` in `.env.example`.
+- **Which IP is counted:** the panel's server makes the admin calls, so it passes the visitor's address in `x-client-ip` together with `x-panel-secret` (`PANEL_PROXY_SECRET`, same value on both sides). A request without the right secret has its `x-client-ip` ignored, so it cannot dodge or pin a limit. Without the secret every panel user shares the panel server's address. Widget traffic uses the connection address, honouring `TRUST_PROXY_HOPS`.
+- `ADMIN_API_KEY` and the shared panel password are gone. Widget traffic (`/v1/*`) still uses per-tenant API keys.
+
+## Usage, cost and budgets
+
+- **Every paid call is recorded** in `llm_usage` (tenant, conversation, purpose, model, input/output tokens, cost). The pipeline needs no changes to be counted: LLM clients are wrapped by `captureUsage` (`src/usage/collector.ts`) and a chat turn writes what it spent even if it fails part-way. Embeddings are counted too (query and document indexing), as estimates, because providers do not report tokens. No message text is stored.
+- **Cost is stored in micro-dollars** (1,000,000 = $1), worked out when the call happens from `src/usage/pricing.ts`, so a later price change never rewrites history. Update that file when Anthropic changes prices; a model with no row is charged the generation model rate and flagged as an estimate.
+- **Playground chats** are real spend but not customer traffic: they are marked `is_test`, excluded from customer message counts, shown on their own line, and counted toward the budget.
+- **Budgets** (`PUT /admin/tenants/:id/budget`, super admin only): a monthly USD limit per tenant, calendar month in UTC, with a warning threshold (default 80%). Running spend lives in `tenant_spend_monthly`, updated atomically with each call, so the check before every message is one row read. At the limit the assistant pauses: no model is called, the chat is handed to the tenant's team (reason `budget_exhausted`) using their own fallback message. The turn that crosses the line completes, so a tenant can overshoot by one in-flight conversation. Raising or removing the limit lifts the pause at once.
+- **Alerts** go out once per month per threshold (80%, then 100%): the operator gets real amounts, the tenant's escalation addresses get percentages only.
+- **Who sees what:** `GET /admin/tenants/:id/usage?range=14d|30d|month`. Tenant admins get messages, tokens and "% of budget used", never dollar amounts, the budget figure or per-model prices; agents get nothing; super admins get everything. `GET /admin/usage-overview` (super admin) lists every tenant's spend against its limit. `GET /admin/tenants/:id/models` lists the models in use (chosen by the platform: `GENERATION_MODEL`, `CLASSIFIER_MODEL`, the embedding provider), read-only.
+
+## API (current)
+
+| Route | Auth | Purpose |
+|---|---|---|
+| `GET /healthz`, `/readyz` | none | liveness / DB readiness |
+| `POST /admin/tenants` | session | create tenant + config v1 |
+| `GET /admin/tenants`, `/:id` | session | list / read |
+| `DELETE /admin/tenants/:id` | session | permanently delete the tenant and all its data; body `{"confirm": "<slug>"}` -> 204 |
+| `GET/PUT /admin/tenants/:id/config` | session | current config / new version |
+| `GET /admin/tenants/:id/config/versions` | session | history |
+| `POST/DELETE /admin/tenants/:id/api-keys` | session | issue (shown once) / revoke |
+| `GET /v1/whoami` | `x-api-key` | verify a tenant key |
+| `POST /admin/tenants/:id/kb/documents` | session | upload `.md/.docx/.pdf` (multipart field `files`) → 202 + job ids |
+| `POST /admin/tenants/:id/kb/preview` | session | parse + chunk one file without storing (tune before ingesting) |
+| `GET /admin/tenants/:id/kb/jobs[/:jobId]` | session | ingestion status, stats, warnings, errors |
+| `GET /admin/tenants/:id/kb/documents[/:docId/chunks]` | session | documents and their chunks |
+| `DELETE /admin/tenants/:id/kb/documents/:docId` | session | remove a document and its chunks |
+| `POST /v1/chat` | `x-api-key` | customer chat: `{message, conversation_id?, user_id?}` -> `{conversation_id, action, reply, citations, escalated}` |
+| `POST /v1/conversations/:id/contact` | `x-api-key` | after a hand-off the visitor leaves `{email, name?, user_id}` so the client's team can reply |
+| `GET /v1/conversations/:id?user_id=` | `x-api-key` | the customer's own transcript (no triage, drafts or guardrail data) |
+| `GET /admin/tenants/:id/conversations[?status=]` | session | list conversations with hand-off notes |
+| `GET /admin/tenants/:id/conversations/:convId` | session | full detail: guardrails, retrieval and held-back drafts per message |
+| `POST .../conversations/:convId/agent-reply` | session | a human agent replies in the thread |
+| `POST .../conversations/:convId/resend-handoff` | session | send the hand-off email to the client again |
+| `PATCH .../conversations/:convId` | session | `active` returns it to the assistant, `closed` ends it |
+| `POST /admin/tenants/:id/chat` | session | same pipeline with triage, draft, guardrail results, retrieval and token usage; pass `conversation_id` to test multi-turn |
+| `GET /admin/tenants/:id/gaps` | session | questions the KB could not answer, most frequent first (`PATCH .../gaps/:gapId` to resolve) |
+| `POST /admin/tenants/:id/kb/search` | session | run retrieval (`hybrid`/`vector`/`keyword`) and inspect ranks, scores and coverage |
+
+## Ingestion
+
+`file -> parser -> Markdown -> structure-aware chunker -> embeddings -> atomic swap into kb_chunks`
+
+- **Parsers** (`src/ingest/parsers`): all produce Markdown. DOCX via mammoth (tables rebuilt with row/col spans); PDF via pdfjs with layout heuristics (headings from font size, table detection, header/footer removal). Scanned PDFs are rejected (no OCR yet).
+- **Chunker** (`src/ingest/chunker.ts`): ~400-token chunks split on headings, then paragraphs/sentences; tables and code are never cut mid-structure; big tables split by rows with the header repeated; ~60-token overlap only when prose is split; tiny subsections fold into their parent.
+- **Embeddings** (`src/llm/embeddings`): `EMBEDDING_PROVIDER=voyage|openai|local`, all 1024-dim. `local` is an offline lexical stand-in for dev/tests only.
+- **Re-sync**: content hash includes chunker version and embedding model, so unchanged files are skipped and tuning triggers re-ingest.
+
+## Retrieval
+
+`question -> embed (query mode) -> [vector top-20 || keyword top-20] -> RRF fusion -> top-K within token budget -> coverage gate`
+
+- **Vector**: pgvector cosine over HNSW, restricted to the tenant and to chunks embedded with the *current* model. Iterative scan is enabled so small tenants still get full results from the shared index.
+- **Keyword**: Postgres full-text, terms ORed (a natural-language question would match nothing if ANDed), ranked with `ts_rank_cd`.
+- **Fusion**: Reciprocal Rank Fusion (`1/(60+rank)` summed over lists). Rank-based, so no score normalisation.
+- **Coverage gate**: uses the raw cosine similarity of the best returned chunk against the tenant's `coverageThreshold`. It never uses the fused score, which is only relative.
+- **Calibrate the threshold per embedding model.** Similarity scales differ between models; the default 0.35 is a placeholder. Run the eval harness after changing models.
+
+### Eval harness
+
+```bash
+npm run eval -- --tenant <slug|id> --file evals/poc.example.json [--k 5] [--verbose]
+```
+
+Reports recall@k and MRR for vector, keyword and hybrid, plus the similarity distributions of answerable vs unanswerable questions and a suggested coverage threshold. Dataset format: see `evals/poc.example.json` (`expect` matches on document / heading / text; `answerable: false` marks questions the KB cannot answer).
+
+## Chat pipeline
+
+```
+message -> sanitise + injection flags -> [ classify (Haiku) || retrieve ] -> decision 1
+        -> coverage gate -> generate (Sonnet, structured JSON, cited) -> output checks (+1 retry)
+        -> grounding judge (Haiku) -> confidence gate -> answer | clarify | escalate
+```
+
+- **Models** are set in `.env` (`CLASSIFIER_MODEL`, `GENERATION_MODEL`, `GENERATION_EFFORT`); needs `ANTHROPIC_API_KEY`. Without it the pipeline escalates every message to a human instead of erroring.
+- **Actions**: `answer`, `clarify` (one follow-up question), `escalate` (customer gets the tenant fallback; the agent gets triage, the held-back draft and the reasons), `decline` (off-topic / abuse / injection), `smalltalk`, `rejected` (empty or too long).
+- **Output guardrails** (deterministic): every citation must name a provided source and its quote must appear verbatim in that source; no internal markup, secrets, or verbatim tenant instructions. Then an LLM grounding judge checks every claim against the cited text. Anything unverified is never sent.
+- **Always-escalate topics**: four built-in safety topics (security incident, legal, account takeover, data loss) plus the tenant's own list. A tenant can add topics but never remove the built-in ones.
+- **Untrusted input**: customer text and KB text are wrapped in delimiters, stripped of look-alike delimiters, and the prompt states they are data. Prompts contain no secrets.
+- KB gaps are logged (PII masked) whenever the KB cannot answer.
+- Tests run the whole pipeline with a scripted fake LLM (`tests/helpers/fakeLlm.ts`).
+
+## Conversations and memory
+
+- **Start/continue**: omit `conversation_id` to start; send it back on every later message. If `user_id` was given at the start, it must be presented again: a wrong id, a wrong tenant and an unknown id all return the same 404.
+- **Follow-ups**: when there is history, a small model rewrites the message into a standalone search query ("what about digital goods?" -> "refund policy for digital goods"). Retrieval, KB-gap logging and coverage use that query. If the rewrite fails the original message is used. Rewrite runs in parallel with the classifier, which also sees recent turns.
+- **Memory**: the last 12 turns are sent verbatim. When they overflow, the oldest are folded into a rolling summary (about 150 words), keeping the last 6. History and summary are context only: the generator is told facts must come from freshly retrieved sources, never from earlier turns.
+- **Hand-off**: an escalation sets the conversation to `escalated` and stores a hand-off note for the agent (a model-written summary for multi-turn conversations, the triage summary otherwise). While escalated the assistant does not answer; customer messages are recorded and acknowledged. An agent replies via `agent-reply`, then `PATCH status=active` to give the conversation back.
+- Closed conversations return 409. Empty or oversized first messages create nothing.
+- Retention, concurrent messages in one conversation, and cross-session customer memory are not handled yet.
+
+## Hand-off by email
+
+Website visitors are anonymous and the client's team never logs in here, so a hand-off is an email to the client.
+
+1. The assistant escalates. In the same transaction the conversation becomes `escalated` and a row is written to `notification_outbox`.
+2. The visitor is asked for an email (the widget shows a form; API users get `needs_contact: true` and can post to `/v1/conversations/:id/contact` or type the address into the chat). The email is validated, limited to 3 changes per conversation, and never returned to browsers.
+3. **One email, with the visitor's address.** The hand-off email is held until the visitor gives their address, then a worker sends it to the client's team (`escalationEmails` in the tenant settings): reason, summary, transcript, a suggested reply, and the visitor's address as `Reply-To`. The team replies from their own inbox and carries on there; those replies are not seen by this system. If the address was already in the message that triggered the hand-off, it goes out immediately. If the visitor never leaves one, it is sent anyway after `CONTACT_WAIT_MINUTES` (default 10), marked "no email left", and an address given later triggers one short "contact received" email. Anything the visitor writes while the email is held is included in it.
+4. If the visitor keeps writing after the email went out, the team gets one follow-up email per `FOLLOWUP_EMAIL_MINUTES`, carrying everything new.
+5. Failed sends are retried (1, 5, 15, 60 minutes, 5 attempts); a missing recipient list or missing SMTP credentials fails at once. Failures show on the conversation in the panel, and "Resend email" sends it again once fixed.
+6. Escalated conversations idle for `ESCALATION_AUTOCLOSE_DAYS` (default 7) are closed automatically. Sending an email does not count as activity.
+
+Setup for Gmail: turn on 2-Step Verification, create an App Password at https://myaccount.google.com/apppasswords, then set `SMTP_USER` (the Gmail address) and `SMTP_PASS` (the app password) in `.env`. Gmail sends as `SMTP_USER` whatever `MAIL_FROM` says, and limits how many messages an account can send per day, so move to a transactional provider (only the `SMTP_*` values change) before real volume.
+
+Playground chats never email the client automatically, so testing cannot reach a real inbox. Use "Resend email" on a test conversation to try the real thing.
+
+## Migrations: read this
+
+`prisma migrate dev` cannot model the HNSW/GIN indexes or the generated `tsv` column and will try to DROP them. Always use `--create-only`, delete those statements from the generated SQL, then apply with `prisma migrate deploy`.
+
+## Roadmap
+
+1. Foundations (done): tenants, config, API keys, RLS
+2. Ingestion (done): parse, chunk with overlap, embed, index
+3. Hybrid retrieval, coverage gate, eval harness (done)
+4. Generation, guardrails, escalation (done)
+5. Conversation memory and query rewriting (done)
+6. Hardening: reranker, streaming, test chat UI
+
+## Widget logo storage (S3)
+
+Uploaded widget logos live in S3-compatible object storage; the database keeps only the object key.
+
+- **Local:** `docker compose up -d` starts MinIO (S3 API on :9000, console on http://localhost:9001, `minioadmin`/`minioadmin`) and creates the `support-assistant` bucket with `logos/` publicly readable. Copy the `S3_*` block from `.env.example` into `.env`.
+- **Live AWS S3:** leave `S3_ENDPOINT` empty, set `S3_FORCE_PATH_STYLE=false`, `S3_REGION`, `S3_BUCKET`, the keys (or use an IAM role and omit them), and `S3_PUBLIC_URL` (the bucket or CloudFront URL). Make only `logos/*` publicly readable. No code change.
+- Logos are PNG/JPG/WebP up to 200 KB; the type is checked from the file's bytes. SVG is refused on purpose.
+
+## Tenant-supplied Anthropic keys
+
+A workspace can add its own Anthropic key (Settings in the panel). Answers then run on it; without one the platform key is used.
+
+- **Storage:** AES-256-GCM, bound to the tenant id, in `tenant_llm_keys`. The key is write-only: no route returns it, only `sk-ant-…last4` and a status. Master key: `SECRETS_ENCRYPTION_KEY` (local) or `SECRETS_KMS_KEY_ID` (live, AWS KMS data keys); rows sealed with the env key stay readable after switching to KMS while the env key is still set.
+- **If the key fails** (rejected, or out of credit): it is marked invalid, the team is emailed once, and chats go to a person. The platform key is used only if the workspace turned on "use the platform key as a backup".
+- **Usage:** every call is tagged `key_source` (`platform` | `own`). The monthly budget, alerts and platform spend count only `platform`; own-key usage is shown separately (estimated at list prices, billed to the tenant by Anthropic).
+- Answers use `GENERATION_MODEL` (default `claude-sonnet-4-6`); safety checks use `CLASSIFIER_MODEL` (Haiku).

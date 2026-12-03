@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Widget test page</title>
+<style>
+  /* Deliberately hostile host-page CSS: the widget must look right anyway. */
+  *{box-sizing:content-box!important}
+  body{font-family:Georgia,serif;color:#222;background:#fff;margin:0}
+  button{all:unset;background:red;color:yellow;padding:30px;font-size:30px;letter-spacing:8px;text-transform:uppercase}
+  textarea{border:5px dotted purple!important;font-size:40px!important}
+  p,div,span{letter-spacing:3px;line-height:3;text-align:right}
+  header{position:sticky;top:0;background:#111;color:#fff;padding:14px 24px;z-index:99}
+  main{max-width:720px;margin:0 auto;padding:24px}
+  .hero{height:320px;background:linear-gradient(135deg,#d9e8ff,#ffe9d9);display:flex;align-items:center;justify-content:center;font-size:32px}
+</style>
+</head>
+<body>
+<header>Demo customer website (sticky header, z-index 99)</header>
+<main>
+  <div class="hero">Hero section</div>
+  <p>Open the console and the Network tab. The widget should add one small script after the page has loaded, never print an error, and never move anything on this page.</p>
+  <p id="status">Widget key: <span id="key"></span></p>
+  <p>Scroll for content. The launcher must stay fixed in the corner without shifting anything.</p>
+</main>
+<!-- External file: the API serves a strict CSP (script-src self), which blocks inline scripts on this page. -->
+<script src="/demo.js"></script>
+</body>
+</html>

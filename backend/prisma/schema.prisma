@@ -1,0 +1,487 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Tenancy
+// ---------------------------------------------------------------------------
+
+model Tenant {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  slug      String   @unique
+  status    String   @default("active") // active | suspended
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  configs       TenantConfig[]
+  widgetConfig  WidgetConfig?
+  llmKey        TenantLlmKey?
+  apiKeys       ApiKey[]
+  kbSources     KbSource[]
+  kbDocuments   KbDocument[]
+  kbChunks      KbChunk[]
+  conversations Conversation[]
+  messages      Message[]
+  kbGaps        KbGap[]
+  ingestionJobs IngestionJob[]
+  notifications NotificationOutbox[]
+  users         User[]
+  auditLogs     AuditLog[]
+  llmUsage      LlmUsage[]
+  budget        TenantBudget?
+  spend         TenantSpendMonthly[]
+
+  @@map("tenants")
+}
+
+/// Versioned: every change inserts a new row. The current config is the highest version.
+model TenantConfig {
+  id                  String   @id @default(uuid()) @db.Uuid
+  tenantId            String   @map("tenant_id") @db.Uuid
+  version             Int
+  tone                String
+  instructions        String   @default("")
+  language            String   @default("en")
+  alwaysEscalate      String[] @map("always_escalate")
+  /// Where we email the client when a chat is handed to a human.
+  escalationEmails    String[] @default([]) @map("escalation_emails")
+  coverageThreshold   Float    @default(0.35) @map("coverage_threshold")
+  confidenceThreshold Float    @default(0.7) @map("confidence_threshold")
+  fallbackMessage     String   @map("fallback_message")
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, version])
+  @@map("tenant_configs")
+}
+
+model ApiKey {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  name           String
+  keyPrefix      String    @map("key_prefix") // first chars, for display only
+  keyHash        String    @unique @map("key_hash") // sha256 of the full key
+  allowedOrigins String[]  @map("allowed_origins")
+  revokedAt      DateTime? @map("revoked_at")
+  lastUsedAt     DateTime? @map("last_used_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  /// publishable: safe to ship in page source, browser-only, needs allowed origins.
+  /// secret: server-to-server only, rejected when a browser Origin header is present.
+  kind             String  @default("secret")
+  /// Publishable keys are public by design, so the value is kept to let the panel re-show the embed snippet.
+  publishableValue String? @map("publishable_value")
+  rateLimitPerMin  Int     @default(60) @map("rate_limit_per_min")
+  dailyMessageCap  Int     @default(1000) @map("daily_message_cap")
+
+  tenant Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  usage  ApiKeyUsage[]
+
+  @@index([tenantId])
+  @@map("api_keys")
+}
+
+/// Messages sent per key per UTC day: enforces the daily cap with one atomic upsert.
+model ApiKeyUsage {
+  apiKeyId String   @map("api_key_id") @db.Uuid
+  day      DateTime @db.Date
+  messages Int      @default(0)
+
+  apiKey ApiKey @relation(fields: [apiKeyId], references: [id], onDelete: Cascade)
+
+  @@id([apiKeyId, day])
+  @@map("api_key_usage")
+}
+
+/// One row per tenant: how the embeddable chat widget looks. Not versioned.
+model WidgetConfig {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @unique @map("tenant_id") @db.Uuid
+  title              String   @default("Support")
+  subtitle           String   @default("We usually reply in a few seconds")
+  greeting           String   @default("Hi! How can I help you today?")
+  placeholder        String   @default("Type your question…")
+  primaryColor       String   @default("#0b7a68") @map("primary_color")
+  position           String   @default("right") // right | left
+  theme              String   @default("auto") // light | dark | auto
+  suggestedQuestions String[] @map("suggested_questions")
+  showBranding       Boolean  @default(true) @map("show_branding")
+  /// Text on the closed launcher button, e.g. "Ask us anything". Empty = icon only.
+  launcherLabel      String   @default("") @map("launcher_label")
+  /// chat | headset | sparkle | help | bot | message
+  launcherIcon       String   @default("chat") @map("launcher_icon")
+  /// Object-storage key of the uploaded logo (see storage/logoStorage.ts), null = none.
+  logoKey            String?  @map("logo_key")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("widget_configs")
+}
+
+// ---------------------------------------------------------------------------
+// Knowledge base
+// ---------------------------------------------------------------------------
+
+model KbSource {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  type      String // upload | markdown | url
+  name      String
+  status    String   @default("active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  tenant    Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  documents KbDocument[]
+
+  @@index([tenantId])
+  @@map("kb_sources")
+}
+
+model KbDocument {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  sourceId    String   @map("source_id") @db.Uuid
+  externalId  String   @map("external_id") // stable id within the source (path, url, ...)
+  title       String
+  contentHash String   @map("content_hash")
+  version     Int      @default(1)
+  status      String   @default("pending") // pending | ready | failed | deleted
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  source KbSource  @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  chunks KbChunk[]
+
+  @@unique([sourceId, externalId])
+  @@index([tenantId])
+  @@map("kb_documents")
+}
+
+/// `embedding` and `tsv` are managed with raw SQL (see the init migration):
+/// Prisma cannot read/write pgvector or generated tsvector columns.
+model KbChunk {
+  id             String                       @id @default(uuid()) @db.Uuid
+  tenantId       String                       @map("tenant_id") @db.Uuid
+  documentId     String                       @map("document_id") @db.Uuid
+  ordinal        Int
+  headingPath    String                       @map("heading_path")
+  text           String // the chunk as shown to the model
+  contextText    String                       @map("context_text") // title > heading path + text; what is embedded/indexed
+  tokenCount     Int                          @map("token_count")
+  metadata       Json                         @default("{}")
+  embedding      Unsupported("vector(1024)")?
+  embeddingModel String?                      @map("embedding_model")
+  tsv            Unsupported("tsvector")?
+  createdAt      DateTime                     @default(now()) @map("created_at")
+
+  tenant   Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  document KbDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, ordinal])
+  @@index([tenantId])
+  @@map("kb_chunks")
+}
+
+// ---------------------------------------------------------------------------
+// Conversations
+// ---------------------------------------------------------------------------
+
+model Conversation {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  externalUserId String?  @map("external_user_id")
+  /// The visitor's own contact details, given in the chat after an escalation. Never returned to the public API.
+  contactEmail   String?  @map("contact_email")
+  contactName    String?  @map("contact_name")
+  status         String   @default("active") // active | escalated | closed
+  summary        String   @default("") // rolling summary of older turns
+  metadata       Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  tenant        Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  messages      Message[]
+  notifications NotificationOutbox[]
+  llmUsage      LlmUsage[]
+
+  @@index([tenantId, updatedAt])
+  @@map("conversations")
+}
+
+model Message {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  role           String // user | assistant
+  content        String
+  citations      Json?
+  retrieval      Json? // rewritten query, chunk ids + scores
+  guardrail      Json? // input/output guardrail outcomes
+  configVersion  Int?     @map("config_version")
+  confidence     Float?
+  escalated      Boolean  @default(false)
+  tokensIn       Int?     @map("tokens_in")
+  tokensOut      Int?     @map("tokens_out")
+  latencyMs      Int?     @map("latency_ms")
+  /// The signed-in human who wrote an agent reply (null for visitor and assistant messages).
+  authorUserId   String?  @map("author_user_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  author       User?        @relation(fields: [authorUserId], references: [id], onDelete: SetNull)
+
+  @@index([conversationId, createdAt])
+  @@index([tenantId])
+  @@map("messages")
+}
+
+/// Email (and later other channel) notifications to a client's team. Written in the same transaction as the event
+/// that caused them, then sent by a background worker with retries.
+/// Like api_keys it has no row-level security: the worker has to scan across tenants. Every tenant-scoped read
+/// filters on tenant_id explicitly.
+model NotificationOutbox {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  conversationId String    @map("conversation_id") @db.Uuid
+  kind           String // escalation | contact | followup
+  status         String    @default("pending") // pending | sending | sent | failed
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now()) @map("next_attempt_at")
+  lockedAt       DateTime? @map("locked_at")
+  lastError      String?   @map("last_error")
+  sentAt         DateTime? @map("sent_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([conversationId, kind, createdAt])
+  @@map("notification_outbox")
+}
+
+model KbGap {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  query     String
+  count     Int      @default(1)
+  status    String   @default("open") // open | resolved | ignored
+  firstSeen DateTime @default(now()) @map("first_seen")
+  lastSeen  DateTime @default(now()) @map("last_seen")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, query])
+  @@map("kb_gaps")
+}
+
+// ---------------------------------------------------------------------------
+// Ingestion jobs (DB-backed status; swap the in-process runner for a queue later)
+// ---------------------------------------------------------------------------
+
+model IngestionJob {
+  id         String    @id @default(uuid()) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  sourceId   String?   @map("source_id") @db.Uuid
+  documentId String?   @map("document_id") @db.Uuid
+  filename   String
+  status     String    @default("queued") // queued | processing | ready | unchanged | failed
+  error      String?
+  stats      Json?
+  createdAt  DateTime  @default(now()) @map("created_at")
+  startedAt  DateTime? @map("started_at")
+  finishedAt DateTime? @map("finished_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
+  @@map("ingestion_jobs")
+}
+
+// ---------------------------------------------------------------------------
+// Accounts (the people who sign in to the panel)
+// ---------------------------------------------------------------------------
+// None of these tables has row-level security: sign-in has to find a user before any tenant is known, like api_keys.
+// Every tenant-scoped read filters on tenant_id explicitly, and the auth middleware enforces the caller's tenant.
+
+/// super_admin: the platform operator, tenant_id is null. tenant_admin / agent: belong to exactly one tenant.
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique // stored lower-case
+  name         String    @default("")
+  passwordHash String?   @map("password_hash") // null until the invite is accepted
+  role         String // super_admin | tenant_admin | agent
+  tenantId     String?   @map("tenant_id") @db.Uuid
+  status       String    @default("invited") // invited | active | disabled
+  lastLoginAt  DateTime? @map("last_login_at")
+  failedLogins Int       @default(0) @map("failed_logins")
+  lockedUntil  DateTime? @map("locked_until")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  tenant   Tenant?     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sessions Session[]
+  tokens   UserToken[]
+  messages Message[]
+
+  @@index([tenantId])
+  @@map("users")
+}
+
+/// Opaque server-side session. Only the sha256 of the token is stored, so a database leak cannot be replayed.
+model Session {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash")
+  expiresAt  DateTime  @map("expires_at") // absolute lifetime
+  lastSeenAt DateTime  @default(now()) @map("last_seen_at") // idle timeout is measured from here
+  revokedAt  DateTime? @map("revoked_at")
+  ip         String?
+  userAgent  String?   @map("user_agent")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+/// One-time links: an invitation to set a first password, or a password reset.
+model UserToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  kind      String // invite | reset
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, kind])
+  @@map("user_tokens")
+}
+
+/// Who did what. Rows outlive the user and the tenant they refer to (ids are kept, links are nulled).
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  actorEmail  String?  @map("actor_email")
+  tenantId    String?  @map("tenant_id") @db.Uuid
+  action      String
+  target      String?
+  metadata    Json     @default("{}")
+  ip          String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@index([createdAt])
+  @@map("audit_log")
+}
+
+// ---------------------------------------------------------------------------
+// Usage, cost and budgets
+// ---------------------------------------------------------------------------
+
+/// One row per paid call: a model call or an embedding batch. No message text is stored. Cost is worked out when the
+/// call happens (see usage/pricing.ts) so a later price change never rewrites history. Row-level security like the
+/// other tenant tables; cross-tenant totals come from tenant_spend_monthly.
+model LlmUsage {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  conversationId String?  @map("conversation_id") @db.Uuid
+  messageId      String?  @map("message_id") @db.Uuid
+  kind           String   @default("llm") // llm | embedding
+  purpose        String // classify | rewrite | generate | ground | summarize | query | ingest
+  model          String
+  inputTokens    Int      @default(0) @map("input_tokens")
+  outputTokens   Int      @default(0) @map("output_tokens")
+  /// Millionths of a US dollar. 1_000_000 = $1.
+  costMicros     Int      @default(0) @map("cost_micros")
+  /// True when the tokens or the price are an estimate (embeddings are counted, not reported by the provider).
+  estimated      Boolean  @default(false)
+  /// A Playground conversation: real spend, but not customer traffic.
+  isTest         Boolean  @default(false) @map("is_test")
+  /// Whose Anthropic key paid for the call: platform (us) or own (the tenant's own key, billed to them by Anthropic).
+  keySource      String   @default("platform") @map("key_source")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@index([conversationId])
+  @@map("llm_usage")
+}
+
+/// A tenant's monthly spend limit (set by the platform operator only). No row = unlimited. No row-level security:
+/// the pipeline and the operator's overview read it across tenants, like api_keys.
+model TenantBudget {
+  tenantId      String   @id @map("tenant_id") @db.Uuid
+  monthlyMicros BigInt   @map("monthly_micros")
+  alertPct      Int      @default(80) @map("alert_pct")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("tenant_budgets")
+}
+
+/// Running spend per tenant per calendar month (UTC), updated atomically with each recorded call, so the budget check
+/// before every message is one row read and the operator's overview needs no scan of the ledger.
+model TenantSpendMonthly {
+  tenantId       String   @map("tenant_id") @db.Uuid
+  month          DateTime @db.Date
+  costMicros     BigInt   @default(0) @map("cost_micros")
+  testCostMicros BigInt   @default(0) @map("test_cost_micros")
+  inputTokens    BigInt   @default(0) @map("input_tokens")
+  outputTokens   BigInt   @default(0) @map("output_tokens")
+  /// Calls made with the tenant's own key. Kept apart so our budget and spend only ever count what the platform pays.
+  ownCostMicros   BigInt  @default(0) @map("own_cost_micros")
+  ownInputTokens  BigInt  @default(0) @map("own_input_tokens")
+  ownOutputTokens BigInt  @default(0) @map("own_output_tokens")
+  /// Each alert is sent once per month: the flag is flipped by a conditional update, so concurrent calls cannot double-send.
+  alertedWarn    Boolean  @default(false) @map("alerted_warn")
+  alertedFull    Boolean  @default(false) @map("alerted_full")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, month])
+  @@map("tenant_spend_monthly")
+}
+
+/// A tenant's own Anthropic API key. The key itself is only ever stored encrypted (see secrets/vault.ts).
+model TenantLlmKey {
+  tenantId      String    @id @map("tenant_id") @db.Uuid
+  provider      String    @default("anthropic")
+  /// Sealed envelope from secrets/vault.ts. Never selected into API responses.
+  secret        String
+  /// Last four characters, for display only.
+  last4         String
+  status        String    @default("valid") // valid | invalid
+  statusMessage String?   @map("status_message")
+  verifiedAt    DateTime? @map("verified_at")
+  lastUsedAt    DateTime? @map("last_used_at")
+  /// If the tenant's key stops working, fall back to the platform key (and its budget). Off unless the tenant opts in.
+  useBackupKey  Boolean   @default(false) @map("use_backup_key")
+  createdBy     String?   @map("created_by")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("tenant_llm_keys")
+}

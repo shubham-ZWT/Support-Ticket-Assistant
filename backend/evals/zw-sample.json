@@ -1,0 +1,25 @@
+{
+  "cases": [
+    { "id": "sick-days", "question": "How many sick days do I get each year?", "expect": { "document": "leave_policy", "textContains": "3 days of Sick Leave" } },
+    { "id": "sick-carry", "question": "Can I carry unused sick days over to next year?", "expect": { "document": "leave_policy", "textContains": "carried forward" } },
+    { "id": "pl-start", "question": "When do new joiners start earning privilege leave?", "expect": { "document": "leave_policy", "textContains": "completing their probation" } },
+    { "id": "workday", "question": "How long is the working day including the lunch break?", "expect": { "document": "leave_policy", "textContains": "9.30 hours" } },
+    { "id": "short-day", "question": "What counts as a full day off if I only work about four hours?", "expect": { "document": "leave_policy", "textContains": "4:29" } },
+    { "id": "birthday", "question": "Do I get time off on my birthday?", "expect": { "document": "leave_policy", "textContains": "Birthday Leave" } },
+    { "id": "diwali", "question": "Which days around Diwali are public holidays?", "expect": { "document": "leave_policy", "textContains": "Diwali" } },
+    { "id": "no-sick-left", "question": "What happens when all my sick leaves are used up?", "expect": { "document": "leave_policy", "textContains": "Unpaid Leave" } },
+    { "id": "jobs-email", "question": "Who should I contact about job openings?", "expect": { "document": "company_overview", "textContains": "hr@zealousweb.com" } },
+    { "id": "offices", "question": "In which cities does the company have offices?", "expect": { "document": "company_overview", "textContains": "San Diego" } },
+    { "id": "headcount", "question": "How many people work at ZealousWeb?", "expect": { "document": "company_overview", "textContains": "160+" } },
+    { "id": "retention", "question": "What percentage of clients stay with you long term?", "expect": { "document": "company_overview", "textContains": "92.7%" } },
+    { "id": "mobile", "question": "Can you build one app that runs on both iPhone and Android?", "expect": { "document": "company_overview", "textContains": "Cross-Platform" } },
+    { "id": "ecommerce-stack", "question": "Which online shop platforms do your developers know?", "expect": { "document": "company_overview", "textContains": "Magento" } },
+    { "id": "hospital", "question": "Have you built a website for a hospital?", "expect": { "document": "company_overview", "textContains": "Bapashri" } },
+    { "id": "industries", "question": "What kinds of businesses do you usually work with?", "expect": { "document": "company_overview", "heading": "Industries served" } },
+    { "id": "shopify", "question": "Are you officially recognised by Shopify?", "expect": { "document": "company_overview", "textContains": "Shopify Partner" } },
+    { "id": "no-price", "question": "How much will a new website cost me?", "answerable": false },
+    { "id": "no-sla", "question": "How quickly do you reply to support tickets, what is the SLA?", "answerable": false },
+    { "id": "no-1", "question": "What is the capital of Australia?", "answerable": false },
+    { "id": "no-2", "question": "Do you offer a dedicated hosting plan on Mars?", "answerable": false }
+  ]
+}

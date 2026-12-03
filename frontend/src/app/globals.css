@@ -1,0 +1,173 @@
+@import 'tailwindcss';
+
+/*
+  Theme: a quiet, cool-neutral workspace. Near-black ink for primary actions, one restrained blue for focus and
+  links, hairline borders instead of shadows, and almost no corner rounding. Light and dark follow the OS.
+  Change the look of the whole panel by editing these variables.
+*/
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --sidebar: #f8f8f9;
+  --surface: #ffffff;
+  --surface-2: #f4f4f6;
+  --border: #e6e6ea;
+  --border-strong: #cfcfd6;
+  --fg: #0f0f12;
+  --fg-2: #35353c;
+  --muted: #65656f;
+  --ink: #0f0f12;
+  --ink-fg: #ffffff;
+  --accent: #1f4fd8;
+  --accent-fg: #ffffff;
+  --accent-soft: #eef2fe;
+  --ok: #14693a;
+  --ok-soft: #eaf6ee;
+  --warn: #8f5509;
+  --warn-soft: #fdf3e1;
+  --danger: #b42318;
+  --danger-soft: #fdeceb;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d0d0f;
+    --sidebar: #111113;
+    --surface: #0d0d0f;
+    --surface-2: #17171a;
+    --border: #25252a;
+    --border-strong: #37373e;
+    --fg: #f3f3f5;
+    --fg-2: #cbcbd2;
+    --muted: #8e8e99;
+    --ink: #f3f3f5;
+    --ink-fg: #0d0d0f;
+    --accent: #7f9eff;
+    --accent-fg: #0a1027;
+    --accent-soft: #151c36;
+    --ok: #5fd68a;
+    --ok-soft: #0f2418;
+    --warn: #f0b550;
+    --warn-soft: #2a1f0a;
+    --danger: #f58a80;
+    --danger-soft: #2c1412;
+  }
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-sidebar: var(--sidebar);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-muted: var(--muted);
+  --color-ink: var(--ink);
+  --color-ink-fg: var(--ink-fg);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: var(--font-mono-face), ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --shadow-pop: 0 0 0 1px rgb(0 0 0 / 0.04), 0 16px 40px -12px rgb(0 0 0 / 0.28);
+
+  /* Square-ish corners everywhere. Every rounded-* class in the app resolves to one of these. */
+  --radius-xs: 1px;
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --radius-xl: 4px;
+  --radius-2xl: 6px;
+
+  /* A larger, more legible type scale than Tailwind's default. */
+  --text-xs: 0.8125rem; /* 13px */
+  --text-xs--line-height: 1.25rem;
+  --text-sm: 0.9375rem; /* 15px */
+  --text-sm--line-height: 1.5rem;
+  --text-base: 1rem; /* 16px */
+  --text-base--line-height: 1.6rem;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.55;
+  letter-spacing: -0.003em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+code,
+kbd,
+pre,
+.font-mono {
+  font-family: var(--font-mono);
+  letter-spacing: 0;
+}
+.font-mono {
+  font-size: 0.93em;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+/* Slim scrollbars that stay out of the way */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.fade-in {
+  animation: fade-in 140ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-in {
+    animation: none;
+  }
+  * {
+    transition-duration: 0s !important;
+  }
+}

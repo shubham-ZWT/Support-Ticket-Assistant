@@ -1,0 +1,101 @@
+name: support-ticket-assistant
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: sta_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: support_assistant
+    ports:
+      - "5433:5432"
+    volumes:
+      - sta_pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - support_assistant_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d support_assistant"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Self-hosted embedding model (Hugging Face Text Embeddings Inference, CPU). Off by default:
+  #   docker compose --profile embeddings up -d embeddings
+  # First start downloads the model (nomic-embed-text-v1.5 is ~0.5 GB, BGE-M3 ~2.2 GB) into the sta_hf_cache volume; wait for the healthcheck.
+  # Pick another model with EMBED_MODEL_ID (it must output 1024 dims, or fewer: smaller ones are zero-padded).
+  # Pin the image tag for production instead of cpu-latest.
+  embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-latest
+    container_name: sta_embeddings
+    profiles: ["embeddings"]
+    restart: unless-stopped
+    command: ["--model-id", "${EMBED_MODEL_ID:-nomic-ai/nomic-embed-text-v1.5}", "--auto-truncate", "--max-client-batch-size", "64"]
+    ports:
+      - "8080:80"
+    volumes:
+      - sta_hf_cache:/data
+    networks:
+      - support_assistant_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:80/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+
+  # S3-compatible object storage for uploaded widget logos. Local stand-in for AWS S3: the app talks to it with the
+  # normal AWS SDK, so going live is only a change of S3_* variables in .env (see .env.example).
+  minio:
+    image: bitnamilegacy/minio:latest # MinIO's own images are no longer published; this is a frozen copy, fine for local dev only
+    container_name: sta_minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000" # S3 API
+      - "9001:9001" # web console: http://localhost:9001
+    volumes:
+      - sta_minio:/bitnami/minio/data
+    networks:
+      - support_assistant_net
+
+  # One-shot: creates the bucket and makes only the logos/ prefix publicly readable (logos are shown on customers' sites).
+  minio-init:
+    image: bitnamilegacy/minio:latest # only used for its bundled `mc` client
+    depends_on:
+      - minio
+    restart: on-failure
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 minioadmin minioadmin &&
+      mc mb --ignore-existing local/support-assistant &&
+      mc anonymous set download local/support-assistant/logos
+      "
+    networks:
+      - support_assistant_net
+
+  # Uncomment once the API has a Dockerfile; until then run it with `npm run dev`.
+  # api:
+  #   build: .
+  #   env_file: .env
+  #   depends_on:
+  #     db:
+  #       condition: service_healthy
+  #   ports:
+  #     - "3000:3000"
+  #   networks:
+  #     - support_assistant_net
+
+networks:
+  support_assistant_net:
+    name: support_assistant_net
+    driver: bridge
+
+volumes:
+  sta_pgdata:
+  sta_minio:
+  sta_hf_cache:
