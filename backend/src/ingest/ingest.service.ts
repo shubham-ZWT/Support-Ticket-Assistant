@@ -167,7 +167,7 @@ async function runJob({ tenantId, jobId, filename, buffer }: QueuedWork) {
   }
 }
 
-async function insertChunks(tx: Tx, tenantId: string, documentId: string, chunks: Chunk[], vectors: number[][], model: string) {
+export async function insertChunks(tx: Tx, tenantId: string, documentId: string, chunks: Chunk[], vectors: number[][], model: string) {
   for (let i = 0; i < chunks.length; i += INSERT_BATCH) {
     const rows = chunks.slice(i, i + INSERT_BATCH).map((c, k) =>
       Prisma.sql`(${randomUUID()}::uuid, ${tenantId}::uuid, ${documentId}::uuid, ${c.ordinal}, ${c.headingPath}, ${c.text}, ${c.contextText}, ${c.tokenCount}, ${JSON.stringify(c.metadata)}::jsonb, ${vectorLiteral(vectors[i + k] as number[])}::vector, ${model})`,
@@ -210,6 +210,9 @@ export async function listDocuments(tenantId: string) {
       id: d.id,
       title: d.title,
       filename: d.externalId,
+      url: d.url,
+      kind: d.kind,
+      lastCrawledAt: d.lastCrawledAt,
       version: d.version,
       status: d.status,
       chunks: byDoc.get(d.id)?._count._all ?? 0,

@@ -31,6 +31,8 @@ model Tenant {
   messages      Message[]
   kbGaps        KbGap[]
   ingestionJobs IngestionJob[]
+  crawlRuns     CrawlRun[]
+  crawlItems    CrawlItem[]
   notifications NotificationOutbox[]
   users         User[]
   auditLogs     AuditLog[]
@@ -134,13 +136,17 @@ model WidgetConfig {
 model KbSource {
   id        String   @id @default(uuid()) @db.Uuid
   tenantId  String   @map("tenant_id") @db.Uuid
-  type      String // upload | markdown | url
+  type      String // upload | markdown | url | sitemap
   name      String
   status    String   @default("active")
+  /// sitemap sources: root sitemap URL, saved selection, exclusions
+  config     Json?
+  lastSyncAt DateTime? @map("last_sync_at")
   createdAt DateTime @default(now()) @map("created_at")
 
   tenant    Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   documents KbDocument[]
+  crawlRuns CrawlRun[]
 
   @@index([tenantId])
   @@map("kb_sources")
@@ -154,7 +160,16 @@ model KbDocument {
   title       String
   contentHash String   @map("content_hash")
   version     Int      @default(1)
-  status      String   @default("pending") // pending | ready | failed | deleted
+  status      String   @default("pending") // pending | ready | failed | deleted | gone
+  /// Website pages only (null for uploaded files)
+  url           String?
+  canonicalUrl  String?   @map("canonical_url")
+  kind          String? // post | page | case_studies | ... (from the sitemap name)
+  lastmod       DateTime?
+  publishedAt   DateTime? @map("published_at")
+  etag          String?
+  summary       String? // short description, used for "further reading"
+  lastCrawledAt DateTime? @map("last_crawled_at")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
@@ -164,6 +179,7 @@ model KbDocument {
 
   @@unique([sourceId, externalId])
   @@index([tenantId])
+  @@index([tenantId, url])
   @@map("kb_documents")
 }
 
@@ -181,6 +197,7 @@ model KbChunk {
   metadata       Json                         @default("{}")
   embedding      Unsupported("vector(1024)")?
   embeddingModel String?                      @map("embedding_model")
+  chunkType      String                       @default("content") @map("chunk_type") // content | card
   tsv            Unsupported("tsvector")?
   createdAt      DateTime                     @default(now()) @map("created_at")
 
@@ -289,6 +306,64 @@ model KbGap {
 // ---------------------------------------------------------------------------
 // Ingestion jobs (DB-backed status; swap the in-process runner for a queue later)
 // ---------------------------------------------------------------------------
+
+/// One crawl of a website. No row-level security (the worker finds runs across tenants); API reads filter on tenant_id.
+model CrawlRun {
+  id         String    @id @default(uuid()) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  sourceId   String    @map("source_id") @db.Uuid
+  status     String    @default("running") // running | completed | completed_with_errors | cancelled
+  selection  Json
+  exclude    Json?
+  total      Int       @default(0)
+  estimate   Json?
+  stats      Json?
+  createdAt  DateTime  @default(now()) @map("created_at")
+  finishedAt DateTime? @map("finished_at")
+
+  tenant Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  source KbSource    @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  items  CrawlItem[]
+
+  @@index([status])
+  @@index([tenantId, createdAt])
+  @@map("crawl_runs")
+}
+
+/// One URL in a run. This table is the queue: the worker claims rows with FOR UPDATE SKIP LOCKED.
+model CrawlItem {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  runId       String    @map("run_id") @db.Uuid
+  seq         Int
+  url         String
+  sitemapUrl  String    @map("sitemap_url")
+  kind        String?
+  lastmod     DateTime?
+  state       String    @default("pending") // pending | fetching | extracted | embedding | done | unchanged | skipped | failed
+  attempts    Int       @default(0)
+  notBefore   DateTime? @map("not_before")
+  lockedAt    DateTime? @map("locked_at")
+  error       String?
+  httpStatus  Int?      @map("http_status")
+  title       String?
+  description String?
+  content     String? // extracted Markdown, kept so re-chunking or a model change never re-crawls
+  wordCount   Int?      @map("word_count")
+  documentId  String?   @map("document_id") @db.Uuid
+  chunks      Int?
+  stats       Json?
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  tenant Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  run    CrawlRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, url])
+  @@index([runId, state, seq])
+  @@index([tenantId])
+  @@map("crawl_items")
+}
 
 model IngestionJob {
   id         String    @id @default(uuid()) @db.Uuid

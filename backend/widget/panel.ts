@@ -9,10 +9,23 @@ interface Citation {
   section: string;
   quote: string;
 }
+/** A page on the customer's website. The address comes from the server (a crawled page), never from the model. */
+interface PageLink {
+  title: string;
+  url: string;
+  kind?: string | null;
+  description?: string | null;
+}
+interface Links {
+  sources?: PageLink[];
+  suggestions?: PageLink[];
+}
 interface ChatResponse {
   conversation_id: string | null;
   reply: string;
   citations: Citation[];
+  sources?: PageLink[];
+  suggestions?: PageLink[];
   escalated: boolean;
   needs_contact?: boolean;
 }
@@ -21,6 +34,7 @@ interface ServerMessage {
   role: 'user' | 'assistant' | 'agent';
   content: string;
   citations: { documentTitle?: string; document?: string }[] | null;
+  links?: Links;
 }
 type Role = 'user' | 'bot' | 'agent';
 
@@ -176,7 +190,14 @@ transition:opacity .2s ease,transform .2s ease,visibility 0s linear .2s}
 .bb code{font:12.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:rgba(127,127,127,.18);padding:1px 5px;border-radius:4px}
 .src{margin:4px 4px 0;font-size:11.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center}
 .src b{font-weight:500}
-.src span{border:1px solid var(--line);border-radius:6px;padding:0 6px;line-height:18px}
+.src span,.src a{border:1px solid var(--line);border-radius:6px;padding:0 6px;line-height:18px}
+.src a{color:inherit;text-decoration:none}.src a:hover,.src a:focus-visible{background:var(--soft);text-decoration:underline}
+.more{margin:8px 4px 0;font-size:12.5px}
+.more .t{font-size:11.5px;color:var(--muted);margin-bottom:4px}
+.more a{display:block;border:1px solid var(--line);border-radius:10px;padding:7px 10px;margin-top:4px;color:inherit;text-decoration:none}
+.more a:hover,.more a:focus-visible{background:var(--soft)}
+.more a b{display:block;font-weight:500}
+.more a span{display:block;color:var(--muted);font-size:11.5px;margin-top:1px;line-height:1.35}
 .note{align-self:center;max-width:92%;text-align:center;font-size:12px;color:var(--muted);background:var(--soft);border-radius:10px;padding:6px 12px}
 .cf{align-self:stretch;border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px;background:var(--bg)}
 .cf label{font-size:12.5px;color:var(--muted)}
@@ -285,24 +306,73 @@ function mount(ctx: PanelContext): PanelHandle {
     log.scrollTop = log.scrollHeight;
   };
 
-  function sourcesFor(citations: Citation[] | undefined): HTMLElement | null {
+  /** Only plain web links are ever made clickable. */
+  function safeHref(url: string): string | null {
+    try {
+      const u = new URL(url);
+      return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function pageLink(l: PageLink, cls?: string): HTMLAnchorElement | null {
+    const href = safeHref(l.url);
+    if (!href) return null;
+    const a = el('a', cls);
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    return a;
+  }
+
+  /** "Sources": the pages the answer is built from, as links. Documents without a web address show as plain labels. */
+  function sourcesFor(citations: Citation[] | undefined, links?: Links): HTMLElement | null {
+    const pages = (links?.sources ?? []).filter((l) => safeHref(l.url));
     const names = Array.from(new Set((citations ?? []).map((c) => c.document).filter(Boolean)));
-    if (!names.length) return null;
+    if (!pages.length && !names.length) return null;
     const box = el('div', 'src');
     box.appendChild(el('b', undefined, 'Sources:'));
-    for (const n of names.slice(0, 4)) box.appendChild(el('span', undefined, n));
+    if (pages.length) {
+      for (const p of pages.slice(0, 4)) {
+        const a = pageLink(p);
+        if (!a) continue;
+        a.textContent = p.title;
+        box.appendChild(a);
+      }
+    } else {
+      for (const n of names.slice(0, 4)) box.appendChild(el('span', undefined, n));
+    }
     return box;
   }
 
-  function addRow(role: Role, text: string, citations?: Citation[]): HTMLElement {
+  /** "Further reading": other pages on the site about the same question. */
+  function suggestionsFor(links?: Links): HTMLElement | null {
+    const items = (links?.suggestions ?? []).filter((l) => safeHref(l.url)).slice(0, 3);
+    if (!items.length) return null;
+    const box = el('div', 'more');
+    box.appendChild(el('div', 't', 'You might also find these helpful'));
+    for (const s of items) {
+      const a = pageLink(s);
+      if (!a) continue;
+      a.appendChild(el('b', undefined, s.title));
+      if (s.description) a.appendChild(el('span', undefined, s.description));
+      box.appendChild(a);
+    }
+    return box;
+  }
+
+  function addRow(role: Role, text: string, citations?: Citation[], links?: Links): HTMLElement {
     const row = el('div', 'r ' + role);
     if (role === 'agent') row.appendChild(el('span', 'who', 'Team member'));
     const bubble = el('div', 'bb');
     if (role === 'user') bubble.textContent = text;
     else bubble.innerHTML = md(text);
     row.appendChild(bubble);
-    const src = sourcesFor(citations);
+    const src = sourcesFor(citations, links);
     if (src) row.appendChild(src);
+    const more = suggestionsFor(links);
+    if (more) row.appendChild(more);
     log.appendChild(row);
     scroll();
     return row;
@@ -372,10 +442,10 @@ function mount(ctx: PanelContext): PanelHandle {
   }
 
   /** The reply only leaves the server after its safety checks, so it is revealed progressively here for readability. */
-  function reveal(text: string, citations: Citation[]): Promise<void> {
+  function reveal(text: string, citations: Citation[], links?: Links): Promise<void> {
     const words = text.split(/(\s+)/);
     if (reducedMotion() || words.length < 8) {
-      addRow('bot', text, citations);
+      addRow('bot', text, citations, links);
       return Promise.resolve();
     }
     return new Promise((resolve) => {
@@ -386,8 +456,10 @@ function mount(ctx: PanelContext): PanelHandle {
         clearInterval(revealTimer);
         revealTimer = undefined;
         bubble.innerHTML = md(text);
-        const src = sourcesFor(citations);
+        const src = sourcesFor(citations, links);
         if (src) row.appendChild(src);
+        const more = suggestionsFor(links);
+        if (more) row.appendChild(more);
         scroll();
         resolve();
       };
@@ -460,7 +532,7 @@ function mount(ctx: PanelContext): PanelHandle {
       conversationId = data.conversation_id ?? conversationId;
       persist();
       typing.remove();
-      await reveal(data.reply, data.citations);
+      await reveal(data.reply, data.citations, { sources: data.sources, suggestions: data.suggestions });
       if (data.escalated) {
         if (!pollTimer) {
           addNote(data.needs_contact ? "I'm passing this to our team. Leave your email below so they can reply to you." : 'Our team has your request and will reply by email.');
@@ -544,7 +616,7 @@ function mount(ctx: PanelContext): PanelHandle {
         else if (m.role === 'agent') {
           seenAgent.add(m.id);
           addRow('agent', m.content);
-        } else addRow('bot', m.content);
+        } else addRow('bot', m.content, undefined, m.links);
       }
       if (c.status === 'escalated') {
         startPolling();

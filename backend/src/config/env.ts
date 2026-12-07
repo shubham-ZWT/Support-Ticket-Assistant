@@ -8,6 +8,8 @@ const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  /** Plain-text file with one line per embedding, retrieval, ingestion and chat turn (where the time went). Empty disables it. */
+  TIMING_LOG_FILE: z.string().default(process.env.NODE_ENV === 'test' ? '' : 'logs/timings.log'),
   DATABASE_URL: z.string().min(1),
   // 'local' is a deterministic offline stand-in for dev/tests only (lexical, not semantic).
   EMBEDDING_PROVIDER: z.enum(['voyage', 'openai', 'gemini', 'openai-compatible', 'local']).default('local'),
@@ -108,6 +110,22 @@ const schema = z.object({
   SECRETS_KMS_KEY_ID: optionalString,
   /** Invitation links stay valid this long. Password-reset links always last one hour. */
   INVITE_TTL_HOURS: z.coerce.number().min(1).max(720).default(72),
+
+  // ---- Website crawler (sitemap knowledge sources) ----
+  /** Sent on every request; sites use it to recognise (and allow-list) the crawler. robots.txt is matched on its first token. */
+  CRAWL_USER_AGENT: z.string().default('SupportAssistantBot/1.0 (+knowledge-base crawler)'),
+  /** Politeness: requests per second to ONE host. */
+  CRAWL_REQUESTS_PER_SECOND: z.coerce.number().min(0.1).max(20).default(1),
+  /** Pages fetched at the same time (across hosts; each host is still limited by the rate above). */
+  CRAWL_FETCH_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(3),
+  /** Pages above this size are skipped. */
+  CRAWL_MAX_PAGE_BYTES: z.coerce.number().int().min(10_000).default(5 * 1024 * 1024),
+  /** A run may not hold more URLs than this. */
+  CRAWL_MAX_URLS_PER_RUN: z.coerce.number().int().min(1).default(10_000),
+  /** Pages with fewer words than this are skipped as "thin" (empty shells, video-only pages, listings). */
+  CRAWL_MIN_WORDS: z.coerce.number().int().min(0).default(120),
+  /** DEV ONLY: allow private/loopback addresses (to crawl a site on your own machine). Never enable on a server. */
+  CRAWL_ALLOW_PRIVATE_HOSTS: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
 });
 
 const parsed = schema.safeParse(process.env);

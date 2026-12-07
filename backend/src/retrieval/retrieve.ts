@@ -3,8 +3,9 @@ import { getEmbeddingProvider } from '../llm/embeddings';
 import { recordEmbeddingUsage } from '../usage/collector';
 import { getCurrentConfig } from '../tenants/tenant.service';
 import { reciprocalRankFusion } from './fusion';
+import { detectRecency, recentHits } from './recency';
 import { keywordSearch, vectorSearch } from './search';
-import type { Coverage, Hit, RetrievalResult, RetrievedChunk, SearchMode } from './types';
+import type { Coverage, Hit, RelatedPage, RetrievalResult, RetrievedChunk, SearchMode } from './types';
 
 export interface RetrieveOptions {
   mode?: SearchMode;
@@ -76,11 +77,34 @@ export async function retrieve(tenantId: string, query: string, options: Retriev
 
   const fuseMs = Date.now() - tFuse;
 
+  // Pages (documents) behind ALL the candidates, not only the few chunks the model will read: a page can deserve a
+  // "further reading" link even when none of its chunks made the cut for the answer.
+  const pages = new Map<string, RelatedPage>();
+  for (const c of ranked) {
+    if (!c.documentUrl || c.similarity === null) continue;
+    const have = pages.get(c.documentId);
+    if (!have || c.similarity > have.similarity) {
+      pages.set(c.documentId, { documentId: c.documentId, title: c.documentTitle, url: c.documentUrl, kind: c.documentKind ?? null, summary: c.documentSummary ?? null, similarity: c.similarity });
+    }
+  }
+  const related = [...pages.values()].sort((a, b) => b.similarity - a.similarity).slice(0, 12);
+
+  // 3b. "the latest event": similarity cannot tell which page is newest, so those pages are chosen by publish date.
+  let recency: RetrievalResult['recency'] = null;
+  const recent = mode === 'keyword' ? null : detectRecency(query);
+  if (recent) {
+    const found = await recentHits(tenantId, recent.kind, queryVec, provider.model);
+    if (found.hits.length) {
+      recency = { kind: recent.kind, pages: found.pages };
+      ranked = found.hits.map((h, i) => asChunk(h, null, null, 1 / (60 + i + 1)));
+    }
+  }
+
   // 4. take topK within the token budget (always keep at least the best chunk)
   const chunks: RetrievedChunk[] = [];
   let tokens = 0;
   for (const c of ranked) {
-    if (chunks.length >= topK) break;
+    if (chunks.length >= (recency ? ranked.length : topK)) break;
     if (chunks.length > 0 && tokens + c.tokenCount > maxContextTokens) continue;
     chunks.push(c);
     tokens += c.tokenCount;
@@ -93,7 +117,8 @@ export async function retrieve(tenantId: string, query: string, options: Retriev
   const coverage: Coverage = {
     topSimilarity,
     threshold,
-    covered: mode === 'keyword' ? chunks.length > 0 : topSimilarity !== null && topSimilarity >= threshold,
+    // Pages chosen by publish date answer "the latest X" by construction; how much they resemble the wording is beside the point.
+    covered: recency ? chunks.length > 0 : mode === 'keyword' ? chunks.length > 0 : topSimilarity !== null && topSimilarity >= threshold,
   };
 
   const timings = { embedMs, searchMs, totalMs: Date.now() - t0, vectorMs, keywordMs, fuseMs };
@@ -114,6 +139,7 @@ export async function retrieve(tenantId: string, query: string, options: Retriev
       topSimilarity: topSimilarity === null ? null : Number(topSimilarity.toFixed(3)),
       threshold,
       covered: coverage.covered,
+      recency: recency ? { kind: recency.kind, pages: recency.pages.length } : null,
     },
     `retrieval ${timings.totalMs}ms (embed ${embedMs}, vector ${vectorMs}, keyword ${keywordMs}) covered=${coverage.covered}`,
   );
@@ -122,6 +148,8 @@ export async function retrieve(tenantId: string, query: string, options: Retriev
     query,
     mode,
     chunks,
+    recency,
+    related,
     coverage,
     embeddingModel: provider.model,
     timings,

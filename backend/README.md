@@ -186,3 +186,23 @@ A workspace can add its own Anthropic key (Settings in the panel). Answers then 
 - **If the key fails** (rejected, or out of credit): it is marked invalid, the team is emailed once, and chats go to a person. The platform key is used only if the workspace turned on "use the platform key as a backup".
 - **Usage:** every call is tagged `key_source` (`platform` | `own`). The monthly budget, alerts and platform spend count only `platform`; own-key usage is shown separately (estimated at list prices, billed to the tenant by Anthropic).
 - Answers use `GENERATION_MODEL` (default `claude-sonnet-4-6`); safety checks use `CLASSIFIER_MODEL` (Haiku).
+
+## Website knowledge base (sitemap crawl)
+
+A tenant enters a sitemap address (Knowledge → Add a website), picks which sub-sitemaps and pages to include, and the
+assistant builds its knowledge base from those pages. Each page becomes a document with its URL, kind (post, page,
+case_studies, ...), and chunks, so answers can cite and link to the page.
+
+```bash
+npm run dev      # the API
+npm run worker   # the crawler: a SEPARATE process; the crawl waits until it is running
+```
+
+- **The queue is the database** (`crawl_items`): stop and restart the worker at any time and it resumes. A run can be cancelled, and failed pages retried, from the panel.
+- **Two loops in the worker:** fetch (polite: one request per second per site by default, robots.txt honoured, `noindex` pages skipped, thin pages under `CRAWL_MIN_WORDS` skipped) and embed (pooled batches). Fetching runs ahead of embedding because the embedding model is the slow part.
+- **Change detection:** a page whose extracted text (and chunker version, embedding model) is unchanged is marked `unchanged` and never re-embedded.
+- **Safety:** the server fetches addresses customers type, so the fetcher resolves DNS itself and connects only to public addresses (no localhost, private ranges, link-local or cloud-metadata), allows only ports 80/443, re-checks every redirect, caps size and time, and a sitemap may only list pages on its own site. `CRAWL_ALLOW_PRIVATE_HOSTS=true` lifts this for local development ONLY.
+- **Time estimates** come from your measured indexing speed (`embedChunksPerSec` of previous runs), not a guess.
+- **Logs:** `logs/timings.log` gets `crawl_run_created`, `crawl_item`, `crawl_embed_batch` and `crawl_run_done` lines (fetch/extract/embed milliseconds, chunks per second).
+
+Not built yet: suggesting pages to read in chat answers, scheduled re-syncs, a headless-browser fallback for pages that need JavaScript.

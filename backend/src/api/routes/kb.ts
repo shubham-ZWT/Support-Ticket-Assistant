@@ -6,6 +6,7 @@ import * as ingest from '../../ingest/ingest.service';
 import { badRequest } from '../../lib/errors';
 import { retrieve } from '../../retrieval/retrieve';
 import { heavyLimit } from '../middleware/rateLimit';
+import { kbWebRouter } from './kbWeb';
 import { getTenant } from '../../tenants/tenant.service';
 
 const upload = multer({
@@ -19,6 +20,9 @@ const jobParams = z.object({ id: z.string().uuid(), jobId: z.string().uuid() });
 
 /** Mounted under /admin/tenants/:id/kb (admin-authenticated). */
 export const kbRouter = Router({ mergeParams: true });
+
+// Website (sitemap) knowledge sources.
+kbRouter.use('/web', kbWebRouter);
 
 function readFiles(files: Express.Multer.File[] | undefined) {
   if (!files?.length) throw badRequest(`Attach at least one file as form field "files". Supported: ${SUPPORTED_EXTENSIONS.join(', ')}`);

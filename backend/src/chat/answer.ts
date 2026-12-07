@@ -8,11 +8,14 @@ import { resolveLlm } from '../llm/tenantKey';
 import { isBudgetExhausted } from '../usage/budget';
 import { captureUsage } from '../usage/collector';
 import { LlmUnavailableError, type LlmClient } from '../llm/types';
+import { recencyNote } from '../retrieval/recency';
 import { retrieve } from '../retrieval/retrieve';
 import type { RetrievalResult } from '../retrieval/types';
+import { DEFAULT_FALLBACK_MESSAGE } from '../tenants/config.schema';
 import { getCurrentConfig, getTenant } from '../tenants/tenant.service';
 import { decideAfterGeneration, decideFromClassification, type DeclineReason, type EscalationReason } from './decide';
 import { EMPTY_HISTORY, hasHistory, toApiMessages, type History } from './history';
+import { NO_LINKS, pickSources, pickSuggestions, type Links } from './links';
 import {
   classifierSystem,
   classifierUser,
@@ -22,6 +25,7 @@ import {
   groundingUser,
   rewriterSystem,
   rewriterUser,
+  sourceHeader,
   toSources,
   type PromptTenant,
   type Source,
@@ -71,6 +75,8 @@ export interface ChatResult {
   /** What to show the customer. */
   reply: string;
   citations: VerifiedCitation[];
+  /** Pages to link under the reply: the ones the answer is built from, and other pages worth reading. Empty for uploaded files. */
+  links: Links;
   confidence: number | null;
   escalation: Escalation | null;
   guardrails: {
@@ -112,6 +118,11 @@ const DECLINE_REPLIES: Record<DeclineReason, (name: string) => string> = {
 
 /** Outages are not "the docs don't cover this": say what happened, still hand over to a person. */
 const OUTAGE_REPLY = "I'm having a technical problem at the moment, so I'm passing you to our team to help.";
+/**
+ * A legal threat or an account compromise is not "missing documentation": say plainly that a person will take it.
+ * Used only while the tenant still has the platform's default hand-off message; a message the tenant wrote stays theirs.
+ */
+const SENSITIVE_REPLY = "This needs a person's attention, so I've passed it to our team. They will follow up with you as soon as possible.";
 const isOutage = (r: EscalationReason) => r === 'llm_unavailable' || r === 'retrieval_unavailable';
 
 const triageOf = (c: Classification | null): Triage | null =>
@@ -127,6 +138,7 @@ export async function answerQuestion(tenantId: string, rawMessage: string, optio
 
   const base = {
     citations: [] as VerifiedCitation[],
+    links: NO_LINKS,
     confidence: null as number | null,
     escalation: null as Escalation | null,
     retrieval: null as RetrievalLog | null,
@@ -155,6 +167,8 @@ export async function answerQuestion(tenantId: string, rawMessage: string, optio
         covered: result.retrieval?.coverage.covered ?? null,
         generationAttempts: result.guardrails.generationAttempts,
         citations: result.citations.length,
+        sourceLinks: result.links.sources.length,
+        suggestedLinks: result.links.suggestions.length,
         outputProblems: result.guardrails.outputProblems.length,
       },
       `chat turn ${action} in ${timings.totalMs}ms (classify ${timings.classifyMs ?? '-'}, retrieve ${timings.retrieveMs ?? '-'}, generate ${timings.generateMs ?? '-'})`,
@@ -162,7 +176,7 @@ export async function answerQuestion(tenantId: string, rawMessage: string, optio
     return result;
   };
   const escalate = (reason: EscalationReason, triage: Triage | null, extra: Partial<Escalation> = {}, resultExtra: Partial<ChatResult> = {}) =>
-    finish('escalate', isOutage(reason) ? OUTAGE_REPLY : config.fallbackMessage, {
+    finish('escalate', isOutage(reason) ? OUTAGE_REPLY : reason === 'sensitive_topic' && config.fallbackMessage === DEFAULT_FALLBACK_MESSAGE ? SENSITIVE_REPLY : config.fallbackMessage, {
       escalation: { reason, triage, draft: null, draftCitations: [], details: [], ...extra },
       ...resultExtra,
     });
@@ -294,6 +308,8 @@ export async function answerQuestion(tenantId: string, rawMessage: string, optio
 
   // ---- Generation with output guardrails (one retry with feedback) ---------------------------
   const sources = toSources(retrieval.chunks);
+  // Set when the pages were chosen by publish date ("the latest event"): tells the model and the judge that "latest" is supported.
+  const selectionNote = retrieval.recency ? recencyNote(retrieval.recency.kind, retrieval.recency.pages) : undefined;
   const tGenerate = Date.now();
   let gen: Generation | null = null;
   let refused = false;
@@ -310,7 +326,7 @@ export async function answerQuestion(tenantId: string, rawMessage: string, optio
         system: generationSystem(prompt),
         messages: [
           ...toApiMessages(history.turns),
-          { role: 'user', content: generationUser(message, sources, feedback, history.summary) },
+          { role: 'user', content: generationUser(message, sources, feedback, history.summary, selectionNote) },
         ],
         schema: generationSchema,
         maxTokens: 4000,
@@ -326,7 +342,7 @@ export async function answerQuestion(tenantId: string, rawMessage: string, optio
       check = checkOutput(gen, sources, config.instructions);
       groundingOk = true;
       if (check.ok && env.GROUNDING_CHECK === 'on') {
-        const judged = await groundingJudge(llm, gen.answer, check.citations, sources, usage);
+        const judged = await groundingJudge(llm, gen.answer, check.citations, sources, usage, selectionNote);
         base.guardrails.groundingChecked = true;
         if (judged && !judged.supported) {
           groundingOk = false;
@@ -347,6 +363,15 @@ export async function answerQuestion(tenantId: string, rawMessage: string, optio
   base.guardrails.outputProblems = check.problems;
   if (debug) debug.generation = gen;
 
+  // Pages to link under the reply. Every address comes from the database, never from the model.
+  const linksFor = (citations: VerifiedCitation[]): Links => {
+    const cited = new Set(retrieval.chunks.filter((c) => citations.some((x) => x.chunkId === c.id)).map((c) => c.documentId));
+    return {
+      sources: pickSources(citations, retrieval.chunks),
+      suggestions: pickSuggestions({ related: retrieval.related, excludeDocumentIds: cited, threshold: config.coverageThreshold, topSimilarity: retrieval.coverage.topSimilarity }),
+    };
+  };
+
   // ---- Decision 2: confidence gate and final outcome -----------------------------------------
   const confidence = gen && Number.isFinite(gen.confidence) ? Math.min(1, Math.max(0, gen.confidence)) : null;
   const post = decideAfterGeneration({ gen, refused, checksPassed: check.ok && groundingOk, confidenceThreshold: config.confidenceThreshold });
@@ -365,11 +390,13 @@ export async function answerQuestion(tenantId: string, rawMessage: string, optio
         draftCitations: check.citations,
         details: [...check.problems, ...(gen?.escalation_reason ? [gen.escalation_reason] : [])],
       },
-      { confidence, debug },
+      // A draft that could not be verified was built from pages that ARE relevant, so offer them as reading (never as sources).
+      // When the model says the documents do not answer the question it has already judged those pages unhelpful: suggesting them would contradict it.
+      { confidence, debug, ...(post.reason === 'failed_grounding' ? { links: { sources: [], suggestions: linksFor([]).suggestions } } : {}) },
     );
   }
 
-  return finish('answer', (gen as Generation).answer.trim(), { citations: check.citations, confidence, debug });
+  return finish('answer', (gen as Generation).answer.trim(), { citations: check.citations, links: linksFor(check.citations), confidence, debug });
 }
 
 async function groundingJudge(
@@ -378,14 +405,17 @@ async function groundingJudge(
   citations: VerifiedCitation[],
   sources: Source[],
   usage: { inputTokens: number; outputTokens: number; llmCalls: number },
+  note?: string,
 ) {
   const ids = new Set(citations.map((c) => c.sourceId));
-  const cited = sources.filter((s) => ids.has(s.id)).map((s) => ({ id: s.id, text: s.chunk.text }));
+  // The judge sees what the model saw: the page title and publish date as well as the passage.
+  const cited = sources.filter((s) => ids.has(s.id)).map((s) => ({ id: s.id, text: `${sourceHeader(s.chunk)}
+${s.chunk.text}` }));
   const res = await llm.structured({
     purpose: 'ground',
     model: env.CLASSIFIER_MODEL,
     system: groundingSystem,
-    messages: [{ role: 'user', content: groundingUser(answer, cited) }],
+    messages: [{ role: 'user', content: groundingUser(answer, cited, note) }],
     schema: groundingSchema,
     maxTokens: 2000,
     effort: 'low',

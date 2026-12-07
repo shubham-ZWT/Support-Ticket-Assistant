@@ -6,6 +6,10 @@ interface Row {
   document_id: string;
   document_title: string;
   document_filename: string;
+  document_url: string | null;
+  document_kind: string | null;
+  document_summary: string | null;
+  document_published_at: Date | null;
   heading_path: string;
   text: string;
   token_count: number;
@@ -17,6 +21,10 @@ const toHit = (r: Row): Hit => ({
   documentId: r.document_id,
   documentTitle: r.document_title,
   documentFilename: r.document_filename,
+  documentUrl: r.document_url,
+  documentKind: r.document_kind,
+  documentSummary: r.document_summary,
+  documentPublishedAt: r.document_published_at ? new Date(r.document_published_at).toISOString() : null,
   headingPath: r.heading_path,
   text: r.text,
   tokenCount: r.token_count,
@@ -58,7 +66,7 @@ export function vectorSearch(tenantId: string, queryVec: number[], model: string
         ORDER BY c.embedding <=> ${q}::vector
         LIMIT ${limit}
       )
-      SELECT h.id, h.document_id, d.title AS document_title, d.external_id AS document_filename,
+      SELECT h.id, h.document_id, d.title AS document_title, d.external_id AS document_filename, d.url AS document_url, d.kind AS document_kind, d.summary AS document_summary, d.published_at AS document_published_at,
              h.heading_path, h.text, h.token_count, (1 - h.distance)::float8 AS similarity
       FROM hits h JOIN kb_documents d ON d.id = h.document_id
       ORDER BY h.distance`; // relaxed_order can return slightly out of order; re-sort exactly
@@ -88,7 +96,7 @@ export function keywordSearch(
         ORDER BY rank DESC
         LIMIT ${limit}
       )
-      SELECT h.id, h.document_id, d.title AS document_title, d.external_id AS document_filename,
+      SELECT h.id, h.document_id, d.title AS document_title, d.external_id AS document_filename, d.url AS document_url, d.kind AS document_kind, d.summary AS document_summary, d.published_at AS document_published_at,
              h.heading_path, h.text, h.token_count, h.similarity
       FROM hits h JOIN kb_documents d ON d.id = h.document_id
       ORDER BY h.rank DESC`;

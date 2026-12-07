@@ -61,6 +61,18 @@ export function checkOutput(gen: Generation, sources: Source[], tenantInstructio
 
   if (INTERNAL_MARKERS.test(gen.answer)) problems.push('The answer contains internal prompt markup');
   if (SECRET_PATTERNS.some((re) => re.test(gen.answer))) problems.push('The answer contains something that looks like a secret');
+  // A web address in the answer must come word for word from the sources. The model never writes our page links
+  // (the app attaches them from the database), so a made-up URL here is a hallucination or an injection.
+  const sourceText = sources.map((s) => norm(s.chunk.text));
+  const addresses = gen.answer.match(/(?:https?:\/\/|www\.)[^\s)<>\]]+/gi) ?? [];
+  for (const raw of addresses) {
+    const address = norm(raw.replace(/[.,;:!?'"]+$/, ''));
+    if (address && !sourceText.some((t) => t.includes(address))) {
+      problems.push(`The answer contains a link that is not in the sources: ${raw.slice(0, 60)}`);
+      break;
+    }
+  }
+
   const instr = tenantInstructions.trim();
   if (instr.length >= 30 && norm(gen.answer).includes(norm(instr))) problems.push('The answer repeats the private tenant instructions');
 

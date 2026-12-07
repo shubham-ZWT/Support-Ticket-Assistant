@@ -11,6 +11,10 @@ export const qk = {
   documents: (id: string) => ['tenant', id, 'kb', 'documents'] as const,
   chunks: (id: string, docId: string) => ['tenant', id, 'kb', 'chunks', docId] as const,
   jobs: (id: string) => ['tenant', id, 'kb', 'jobs'] as const,
+  webRuns: (id: string) => ['tenant', id, 'kb', 'web', 'runs'] as const,
+  webRunItems: (id: string, runId: string, state: string, offset: number) => ['tenant', id, 'kb', 'web', 'run-items', runId, state, offset] as const,
+  webUrls: (id: string, sitemap: string, q: string, offset: number) => ['tenant', id, 'kb', 'web', 'urls', sitemap, q, offset] as const,
+  webSource: (id: string) => ['tenant', id, 'kb', 'web', 'source'] as const,
 
   apiKeys: (id: string) => ['tenant', id, 'api-keys'] as const,
   embedInfo: (id: string) => ['tenant', id, 'embed-info'] as const,

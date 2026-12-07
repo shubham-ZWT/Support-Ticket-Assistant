@@ -10,6 +10,9 @@ const escalationEmail = z
   .email('Enter valid email addresses')
   .refine((v) => !/[\s<>,;"]/.test(v), 'Enter valid email addresses');
 
+/** What a tenant's customers are told on a hand-off until the tenant writes their own message. */
+export const DEFAULT_FALLBACK_MESSAGE = "I couldn't find this in our help documentation, so I'm passing you to our team.";
+
 export const tenantConfigInput = z.object({
   tone: z.string().trim().min(1).max(500),
   instructions: z.string().trim().max(4000).default(''),
@@ -24,7 +27,7 @@ export const tenantConfigInput = z.object({
     .trim()
     .min(1)
     .max(1000)
-    .default("I couldn't find this in our help documentation, so I'm passing you to our team."),
+    .default(DEFAULT_FALLBACK_MESSAGE),
 });
 export type TenantConfigInput = z.infer<typeof tenantConfigInput>;
 

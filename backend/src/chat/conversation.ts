@@ -1,3 +1,4 @@
+import { forCustomer, type Links } from './links';
 import type { Conversation, Message, Prisma } from '@prisma/client';
 import { env } from '../config/env';
 import { withTenant, type Tx } from '../db/tenantContext';
@@ -169,7 +170,7 @@ async function chatTurnInner(tenantId: string, input: ChatTurnInput, options: An
       guardrail: asJson({ action: 'handoff' }),
     });
     return {
-      action: 'handoff', reply: text, citations: [], confidence: null, escalation: null,
+      action: 'handoff', reply: text, citations: [], links: { sources: [], suggestions: [] }, confidence: null, escalation: null,
       guardrails: { inputFlags: input_.flags, intent: null, generationAttempts: 0, outputProblems: [], groundingChecked: false },
       usage: { inputTokens: 0, outputTokens: 0, llmCalls: 0 }, timings: { totalMs: 0 }, configVersion: config.version,
       retrievalQuery: null, retrieval: null,
@@ -205,6 +206,7 @@ async function chatTurnInner(tenantId: string, input: ChatTurnInput, options: An
           outputProblems: result.guardrails.outputProblems,
           groundingChecked: result.guardrails.groundingChecked,
           retrievalQuery: result.retrievalQuery,
+          links: result.links, // raw addresses; customers receive them tagged, see forCustomer()
           escalation: result.escalation, // includes the held-back draft: agent-side only, never returned to customers
         }),
         configVersion: result.configVersion,
@@ -309,6 +311,12 @@ async function compactMemory(tenantId: string, conversationId: string, turns: Tu
 // Reading and agent actions
 // --------------------------------------------------------------------------
 
+/** The page links stored with an assistant message, tagged for the customer. Older messages have none. */
+function storedLinks(guardrail: unknown) {
+  const raw = (guardrail as { links?: Links } | null)?.links;
+  return forCustomer({ sources: raw?.sources ?? [], suggestions: raw?.suggestions ?? [] });
+}
+
 /** What a customer may see of their own conversation. Guardrail data, drafts and triage stay agent-side. */
 export async function getConversationForCustomer(tenantId: string, id: string, userId?: string) {
   const conv = await loadConversation(tenantId, id, userId);
@@ -320,7 +328,7 @@ export async function getConversationForCustomer(tenantId: string, id: string, u
     status: conv.status,
     // Whether we hold an address, never the address itself.
     needsContact: conv.status === 'escalated' && !conv.contactEmail,
-    messages: messages.map((m) => ({ id: m.id, role: m.role, content: m.content, citations: m.citations, createdAt: m.createdAt })),
+    messages: messages.map((m) => ({ id: m.id, role: m.role, content: m.content, citations: m.citations, links: storedLinks(m.guardrail), createdAt: m.createdAt })),
   };
 }
 

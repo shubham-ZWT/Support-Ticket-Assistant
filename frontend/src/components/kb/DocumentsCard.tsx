@@ -62,7 +62,14 @@ export function DocumentsCard({ tenantId, className }: { tenantId: string; class
                   <td className="py-3 pr-4">
                     <p className="max-w-80 truncate font-medium">{d.title}</p>
                     <p className="flex items-center gap-1.5 text-xs text-muted">
-                      <span className="max-w-48 truncate font-mono">{d.filename}</span>
+                      {d.url ? (
+                        <a href={d.url} target="_blank" rel="noopener noreferrer" className="max-w-64 truncate font-mono hover:text-accent hover:underline" title={d.url}>
+                          {d.url.replace(/^https?:\/\/(www\.)?/, '')}
+                        </a>
+                      ) : (
+                        <span className="max-w-48 truncate font-mono">{d.filename}</span>
+                      )}
+                      {d.kind ? <Badge>{d.kind.replace(/[_-]+/g, ' ')}</Badge> : null}
                       {d.version > 1 ? <Badge>v{d.version}</Badge> : null}
                     </p>
                   </td>

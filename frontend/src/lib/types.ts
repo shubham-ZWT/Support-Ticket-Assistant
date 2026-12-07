@@ -120,6 +120,10 @@ export interface KbDocument {
   chunks: number;
   tokens: number;
   updatedAt: string;
+  /** Website pages only. */
+  url?: string | null;
+  kind?: string | null;
+  lastCrawledAt?: string | null;
 }
 
 export interface ChunkRow {

@@ -1,3 +1,4 @@
+import { forCustomer } from '../../chat/links';
 import { Router } from 'express';
 import { z } from 'zod';
 import { chatTurn, getConversationForCustomer, setConversationContact } from '../../chat/conversation';
@@ -74,6 +75,9 @@ v1Router.post('/chat', perKeyRateLimit, async (req, res) => {
     action: r.action,
     reply: r.reply,
     citations: r.citations.map((c) => ({ document: c.documentTitle, section: c.section, quote: c.quote })),
+    // Pages to link under the reply, tagged so the site owner can see the visits in their analytics.
+    sources: forCustomer(r.links).sources,
+    suggestions: forCustomer(r.links).suggestions,
     escalated: r.action === 'escalate' || r.action === 'handoff',
     // True when the visitor was handed to a person but we cannot reach them yet: show an email field.
     needs_contact: r.needsContact,
