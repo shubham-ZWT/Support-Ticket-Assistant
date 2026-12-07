@@ -161,6 +161,7 @@ export function Inspector({ result, userMessage }: { result: ChatResult | null; 
             {g.inputFlags.length ? <span className="inline-flex flex-wrap justify-end gap-1">{g.inputFlags.map((f) => <Badge key={f} tone="warn">{f}</Badge>)}</span> : <span className="text-muted">none</span>}
           </Row>
           <Row k="Generation attempts">{g.generationAttempts || '—'}</Row>
+          {g.stopReasons?.length ? <Row k="Model stopped because"><span className="font-mono">{g.stopReasons.join(', ')}</span></Row> : null}
           <Row k="Grounding check">{g.groundingChecked ? 'ran' : 'not run'}</Row>
         </dl>
         {g.outputProblems.length > 0 ? (
@@ -186,6 +187,12 @@ export function Inspector({ result, userMessage }: { result: ChatResult | null; 
           <Row k="Config version">v{result.configVersion}</Row>
         </dl>
       </Section>
+
+      {result.action === 'answer' && g.generationAttempts === 0 && !result.debug?.generation ? (
+        <Section title="How this was answered" defaultOpen>
+          <p className="text-[12.5px] text-muted">No model wrote this reply, so there is no raw model output. It was built directly from the knowledge base (a list of the newest pages, or the links from the previous answer). Only the classifier ran.</p>
+        </Section>
+      ) : null}
 
       {result.debug?.generation ? (
         <Section title="Raw model output" defaultOpen={false}>

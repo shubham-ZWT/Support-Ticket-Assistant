@@ -109,8 +109,17 @@ function md(text: string): string {
     if (list) out += '</' + list + '>';
     list = null;
   };
-  for (const line of esc(text).split('\n')) {
-    const ul = /^\s*[-*•]\s+(.*)$/.exec(line);
+  const lines = esc(text).split('\n');
+  /** Items separated by blank lines are still one list: only a blank line followed by something else ends it. */
+  const nextIsItem = (from: number, t: 'ul' | 'ol') => {
+    let j = from;
+    while (j < lines.length && !(lines[j] ?? '').trim()) j++;
+    const l = lines[j] ?? '';
+    return t === 'ul' ? /^\s*[-*•]\s+/.test(l) : /^\s*\d+[.)]\s+/.test(l);
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? '';
+    const ul =/^\s*[-*•]\s+(.*)$/.exec(line);
     const ol = /^\s*\d+[.)]\s+(.*)$/.exec(line);
     const item = ul ?? ol;
     if (item) {
@@ -124,7 +133,7 @@ function md(text: string): string {
       out += '<li>' + inline(item[1] ?? '') + '</li>';
     } else if (!line.trim()) {
       flushPara();
-      closeList();
+      if (list && !nextIsItem(i + 1, list)) closeList();
     } else {
       closeList();
       para.push(line);

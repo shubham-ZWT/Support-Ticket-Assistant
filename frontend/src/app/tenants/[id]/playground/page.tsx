@@ -8,6 +8,18 @@ import { Badge, Button, ErrorNote, Input, Notice, Spinner, cn } from '@/componen
 import type { ChatResult, ConversationStatus } from '@/lib/types';
 import { usePlaygroundAgentReply, usePlaygroundChat, usePlaygroundHandBack } from '@/queries/conversations';
 
+/** Shows **bold** as bold. Everything else stays plain text, and nothing is injected as HTML. */
+function RichText({ text }: { text: string }) {
+  const parts = text.split(/(\*\*[^*\n]+\*\*)/g);
+  return (
+    <>
+      {parts.map((part, i) =>
+        part.startsWith('**') && part.endsWith('**') && part.length > 4 ? <strong key={i}>{part.slice(2, -2)}</strong> : <span key={i}>{part}</span>,
+      )}
+    </>
+  );
+}
+
 interface Msg {
   id: string;
   role: 'user' | 'assistant' | 'agent';
@@ -244,7 +256,7 @@ function Bubble({ m, selected, onSelect }: { m: Msg; selected: boolean; onSelect
         <Badge tone="accent">
           <UserCog className="size-3" /> Human agent
         </Badge>
-        <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-accent/30 bg-accent-soft px-3.5 py-2 text-[14.5px] leading-relaxed whitespace-pre-wrap">{m.text}</div>
+        <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-accent/30 bg-accent-soft px-3.5 py-2 text-[14.5px] leading-relaxed whitespace-pre-wrap"><RichText text={m.text} /></div>
       </div>
     );
   }
@@ -266,8 +278,29 @@ function Bubble({ m, selected, onSelect }: { m: Msg; selected: boolean; onSelect
           selected ? 'border-accent ring-1 ring-accent' : 'border-border hover:border-muted',
         )}
       >
-        {m.text}
+        <RichText text={m.text} />
       </button>
+      {r?.links && (r.links.sources.length > 0 || r.links.suggestions.length > 0) ? (
+        <div className="flex max-w-[85%] flex-col gap-1">
+          {[
+            { label: 'Pages', items: r.links.sources },
+            { label: 'Related reading', items: r.links.suggestions },
+          ].map((group) =>
+            group.items.length ? (
+              <div key={group.label} className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[12.5px] text-muted">{group.label}</span>
+                {group.items
+                  .filter((l) => /^https?:\/\//i.test(l.url))
+                  .map((l) => (
+                    <a key={l.url} href={l.url} target="_blank" rel="noopener noreferrer" title={l.description ?? l.url} className="rounded border border-border bg-surface px-1.5 py-0.5 text-[12.5px] text-accent hover:underline">
+                      {l.title}
+                    </a>
+                  ))}
+              </div>
+            ) : null,
+          )}
+        </div>
+      ) : null}
       {r && r.citations.length > 0 ? (
         <div className="flex max-w-[85%] flex-wrap gap-1.5">
           {r.citations.map((c, i) => (

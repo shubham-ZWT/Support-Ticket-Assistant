@@ -16,6 +16,8 @@ export const DEFAULT_FALLBACK_MESSAGE = "I couldn't find this in our help docume
 export const tenantConfigInput = z.object({
   tone: z.string().trim().min(1).max(500),
   instructions: z.string().trim().max(4000).default(''),
+  /** What the business does and publishes, in plain words. Used to judge what is in scope. */
+  businessDescription: z.string().trim().max(1000).default(''),
   language: z.string().trim().min(2).max(10).default('en'),
   alwaysEscalate: z.array(z.string().trim().min(1).max(60)).max(50).default([]),
   /** Who at the client is emailed when a chat is handed to a human. */

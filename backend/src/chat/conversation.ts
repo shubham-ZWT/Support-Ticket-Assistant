@@ -1,4 +1,4 @@
-import { forCustomer, type Links } from './links';
+import { forCustomer, isLinkRequest, linkRequestReply, linksForRequest, type Links } from './links';
 import type { Conversation, Message, Prisma } from '@prisma/client';
 import { env } from '../config/env';
 import { withTenant, type Tx } from '../db/tenantContext';
@@ -13,6 +13,7 @@ import { enqueueContact, enqueueEscalation, enqueueFollowup, kickOutbox, patchHa
 import type { LlmClient } from '../llm/types';
 import { getCurrentConfig } from '../tenants/tenant.service';
 import { answerQuestion, type AnswerOptions, type ChatAction, type ChatResult } from './answer';
+import { discussingFrom } from './focus';
 import { hasHistory, KEEP_AFTER_SUMMARY, MAX_VERBATIM_TURNS, type History, type Turn } from './history';
 import { handoffSystem, handoffUser, summarizerSystem, summarizerUser } from './prompts';
 import { summarySchema } from './schemas';
@@ -82,6 +83,18 @@ async function readHistory(tenantId: string, conv: Conversation): Promise<Histor
     }),
   );
   return { summary: conv.summary, turns: rows.map((m) => ({ role: roleOf(m), content: m.content })), count: rows.length };
+}
+
+/** What the most recent assistant message was: the pages it linked and whether it was a clarifying question. */
+async function lastAssistant(tenantId: string, conversationId: string): Promise<{ links: Links | null; wasClarify: boolean }> {
+  const last = await withTenant(tenantId, (tx) =>
+    tx.message.findFirst({ where: { conversationId, role: 'assistant' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { guardrail: true } }),
+  );
+  const g = last?.guardrail as { links?: Links; action?: string } | null;
+  return {
+    links: g?.links ? { sources: g.links.sources ?? [], suggestions: g.links.suggestions ?? [] } : null,
+    wasClarify: g?.action === 'clarify',
+  };
 }
 
 // --------------------------------------------------------------------------
@@ -178,8 +191,36 @@ async function chatTurnInner(tenantId: string, input: ChatTurnInput, options: An
     };
   }
 
+  // ---- "Give me the link for that": hand back the page the last answer came from, with no model call ----
+  const prior = await lastAssistant(tenantId, conversationId);
+  if (isLinkRequest(message)) {
+    const previous = linksForRequest(prior.links);
+    if (previous) {
+      const config = await getCurrentConfig(tenantId);
+      const text = linkRequestReply(previous);
+      const reply = await insertMessage(tenantId, conversationId, {
+        role: 'assistant',
+        content: text,
+        configVersion: config.version,
+        guardrail: asJson({ action: 'answer', intent: 'link_request', inputFlags: input_.flags, links: previous }),
+      });
+      return {
+        action: 'answer', reply: text, citations: [], links: previous, confidence: null, escalation: null,
+        guardrails: { inputFlags: input_.flags, intent: null, generationAttempts: 0, outputProblems: [], groundingChecked: false },
+        usage: { inputTokens: 0, outputTokens: 0, llmCalls: 0 }, timings: { totalMs: 0 }, configVersion: config.version,
+        retrievalQuery: null, retrieval: null,
+        conversationId, messageId: reply.id, conversationStatus: conv.status as ConversationStatus, needsContact: false,
+      };
+    }
+  }
+
   // ---- Normal turn ----
-  const result = await answerQuestion(tenantId, message, { ...options, history: { summary: history.summary, turns: history.turns } });
+  const result = await answerQuestion(tenantId, message, {
+    ...options,
+    history: { summary: history.summary, turns: history.turns },
+    discussing: discussingFrom(prior.links),
+    previousWasClarify: prior.wasClarify,
+  });
 
   let llm: LlmClient | undefined;
   try { llm = captureUsage(options.llm ?? (await resolveLlm(tenantId)).llm); } catch { llm = undefined; }
@@ -205,6 +246,7 @@ async function chatTurnInner(tenantId: string, input: ChatTurnInput, options: An
           generationAttempts: result.guardrails.generationAttempts,
           outputProblems: result.guardrails.outputProblems,
           groundingChecked: result.guardrails.groundingChecked,
+          stopReasons: result.guardrails.stopReasons ?? [],
           retrievalQuery: result.retrievalQuery,
           links: result.links, // raw addresses; customers receive them tagged, see forCustomer()
           escalation: result.escalation, // includes the held-back draft: agent-side only, never returned to customers

@@ -6,7 +6,7 @@ import { prisma } from '../src/db/prisma';
 import { withTenant } from '../src/db/tenantContext';
 import { chunkMarkdown } from '../src/ingest/chunker';
 import { getEmbeddingProvider } from '../src/llm/embeddings';
-import { detectRecency } from '../src/retrieval/recency';
+import { detectRecency, recencyNote } from '../src/retrieval/recency';
 import { retrieve } from '../src/retrieval/retrieve';
 import { createTenant } from '../src/tenants/tenant.service';
 import { classification, FakeLlm, generation, supported } from './helpers/fakeLlm';
@@ -21,7 +21,25 @@ describe('detecting a "latest X" question', () => {
     ['What is the latest news?', 'news'],
     ['latest press release please', 'press_releases'],
   ])('%s -> %s', (q, kind) => {
-    expect(detectRecency(q)).toEqual({ kind });
+    expect(detectRecency(q)).toMatchObject({ kind });
+  });
+
+  it.each([
+    ['provide me the list of past 5 event', 'event', 5, 5],
+    ['list the last three blog posts', 'post', 3, 3],
+    ['show me the 4 most recent webinars', 'webinar', 4, 4],
+    ['what were our previous events?', 'event', 5, null], // plural, no number: a handful
+    ['which was the latest event?', 'event', 3, null], // singular: a few to compare
+    ['list the past 50 events', 'event', 10, 50], // capped
+  ])('%s -> %s, %i pages (asked %s)', (q, kind, count, asked) => {
+    expect(detectRecency(q)).toEqual({ kind, count, asked, list: expect.any(Boolean) });
+  });
+
+  it('wants a list for a plural or a number above one, and a single description for "the latest event"', () => {
+    expect(detectRecency('provide me list of past 5 events')?.list).toBe(true);
+    expect(detectRecency('what are the latest events')?.list).toBe(true);
+    expect(detectRecency('which was the latest event?')?.list).toBe(false);
+    expect(detectRecency('show the last 1 event')?.list).toBe(false);
   });
 
   it('stays an ordinary search without both a recency word and a kind of page', () => {
@@ -76,6 +94,20 @@ describe('retrieval for "the latest event"', () => {
     expect(r.coverage.covered).toBe(true); // even at a coverage threshold no passage could reach
   });
 
+  it('"the past 3 events" returns that many pages, and a number larger than the site has says so honestly', async () => {
+    const three = await retrieve(tenantId, 'list the past 3 events');
+    expect(three.recency?.pages).toHaveLength(3);
+
+    const ten = await retrieve(tenantId, 'list the past 10 events');
+    expect(ten.recency?.pages.map((p) => p.title)).toEqual(['Anniversary Celebration 2026', 'Team Trip 2025', 'Annual Party 2024', 'Sports Day 2019: our latest event of cricket and games']);
+    expect(ten.recency?.requested).toBe(10);
+    // Every page keeps at least one passage, even under a tiny context budget.
+    const tight = await retrieve(tenantId, 'list the past 10 events', { maxContextTokens: 1 });
+    expect(new Set(tight.chunks.map((c) => c.documentTitle)).size).toBe(4);
+    expect(recencyNote('event', ten.recency!.pages, 10)).toContain('asked for 10, but the website has only 4');
+    expect(recencyNote('event', ten.recency!.pages)).not.toContain('asked for');
+  });
+
   it('a question without a recency word is an ordinary similarity search', async () => {
     const r = await retrieve(tenantId, 'tell me about the sports day with cricket and games');
     expect(r.recency).toBeNull();
@@ -85,6 +117,32 @@ describe('retrieval for "the latest event"', () => {
   it('falls back to a normal search when the site has no pages of that kind', async () => {
     const r = await retrieve(tenantId, 'What was the most recent webinar?');
     expect(r.recency).toBeNull();
+  });
+});
+
+describe('a list of the newest pages is built in code', () => {
+  it('"list the past 3 events" is answered from the database with no generation call, newest first, with every page linked', async () => {
+    const llm = new FakeLlm({ classify: () => classification() });
+    const r = await answerQuestion(tenantId, 'list the past 3 events', { llm });
+    expect(r.action).toBe('answer');
+    expect(llm.count('generate')).toBe(0);
+    expect(llm.count('ground')).toBe(0);
+    const titles = [...r.reply.matchAll(/^\d\. \*\*(.+?)\*\*/gm)].map((m) => m[1]);
+    expect(titles).toEqual(['Anniversary Celebration 2026', 'Team Trip 2025', 'Annual Party 2024']);
+    expect(r.links.sources.map((s) => s.url)).toEqual(['https://acme.com/event/anniversary-2026', 'https://acme.com/event/trip-2025', 'https://acme.com/event/annual-party-2024']);
+    expect(r.reply).toContain('(published 16 Nov 2026)');
+  });
+
+  it('asking for more than the site has says how many there are', async () => {
+    const r = await answerQuestion(tenantId, 'list the past 10 events', { llm: new FakeLlm({ classify: () => classification() }) });
+    expect(r.reply).toContain('You asked for 10, but that is all we have published.');
+    expect(r.links.sources).toHaveLength(4);
+  });
+
+  it('a question about one event still goes through the model', async () => {
+    const llm = new FakeLlm({ classify: () => classification(), generate: () => generation({ answerable: false, answer: '', citations: [], confidence: 0.2 }) });
+    await answerQuestion(tenantId, 'Which was our latest event?', { llm });
+    expect(llm.count('generate')).toBe(1);
   });
 });
 

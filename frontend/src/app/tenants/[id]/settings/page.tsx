@@ -36,7 +36,7 @@ function ConfigForm({ tenantId }: { tenantId: string }) {
   useEffect(() => {
     if (data?.config && !form) {
       const c = data.config;
-      setForm({ tone: c.tone, instructions: c.instructions, language: c.language, topics: c.alwaysEscalate.join(', '), emails: c.escalationEmails.join(', '), coverageThreshold: c.coverageThreshold, confidenceThreshold: c.confidenceThreshold, fallbackMessage: c.fallbackMessage });
+      setForm({ tone: c.tone, instructions: c.instructions, businessDescription: c.businessDescription ?? '', language: c.language, topics: c.alwaysEscalate.join(', '), emails: c.escalationEmails.join(', '), coverageThreshold: c.coverageThreshold, confidenceThreshold: c.confidenceThreshold, fallbackMessage: c.fallbackMessage });
     }
   }, [data, form]);
 
@@ -61,6 +61,9 @@ function ConfigForm({ tenantId }: { tenantId: string }) {
       <form onSubmit={save} className="max-w-2xl space-y-9">
         <div className="space-y-5">
           <h3 className="mb-4 text-[15px] font-semibold">Voice and rules</h3>
+          <Field label="What the business does" hint="One or two sentences. Helps the assistant tell what is on topic, so questions about news, events or people are not declined as unrelated.">
+            <Textarea value={form.businessDescription} onChange={(e) => set('businessDescription', e.target.value)} className="min-h-20" />
+          </Field>
           <Field label="Tone of voice">
             <Input value={form.tone} onChange={(e) => set('tone', e.target.value)} />
           </Field>

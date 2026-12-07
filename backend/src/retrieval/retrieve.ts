@@ -4,7 +4,8 @@ import { recordEmbeddingUsage } from '../usage/collector';
 import { getCurrentConfig } from '../tenants/tenant.service';
 import { reciprocalRankFusion } from './fusion';
 import { detectRecency, recentHits } from './recency';
-import { keywordSearch, vectorSearch } from './search';
+import { detectFacet, stripBrand } from './queryShaping';
+import { keywordSearch, pathSearch, vectorSearch } from './search';
 import type { Coverage, Hit, RelatedPage, RetrievalResult, RetrievedChunk, SearchMode } from './types';
 
 export interface RetrieveOptions {
@@ -19,6 +20,8 @@ export interface RetrieveOptions {
   maxContextTokens?: number;
   /** Precomputed query embedding, to avoid re-embedding the same question (eval harness). */
   queryVector?: number[];
+  /** The tenant's name: lets the search ignore it (see queryShaping). Omit to search the question as typed. */
+  brandName?: string;
 }
 
 const DEFAULTS = { mode: 'hybrid' as SearchMode, topK: 5, candidates: 20, maxContextTokens: 3000 };
@@ -58,9 +61,16 @@ export async function retrieve(tenantId: string, query: string, options: Retriev
       set(Date.now() - t);
     }
   };
-  const [vectorHits, keywordHits] = await Promise.all([
+  // Extra lists, only when the question calls for them: a keyword search without the brand name, and a search
+  // restricted to the pages that conventionally answer company questions (about, team, contact).
+  const topicQuery = options.brandName ? stripBrand(query, options.brandName) : null;
+  const facet = mode === 'keyword' ? null : detectFacet(query);
+  const keywordText = topicQuery || facet ? `${topicQuery ?? query} ${facet?.extraTerms ?? ''}`.trim() : null;
+  const [vectorHits, keywordHits, topicHits, facetHits] = await Promise.all([
     mode === 'keyword' ? [] : timed(() => vectorSearch(tenantId, queryVec as number[], provider.model, candidates), (ms) => (vectorMs = ms)),
     mode === 'vector' ? [] : timed(() => keywordSearch(tenantId, query, candidates, { queryVec, model: provider.model }), (ms) => (keywordMs = ms)),
+    mode === 'vector' || !keywordText ? [] : keywordSearch(tenantId, keywordText, candidates, { queryVec, model: provider.model }),
+    facet && queryVec ? pathSearch(tenantId, queryVec, provider.model, facet.pathPattern, 8) : [],
   ]);
   const searchMs = Date.now() - tSearch;
 
@@ -70,7 +80,7 @@ export async function retrieve(tenantId: string, query: string, options: Retriev
   if (mode === 'vector') ranked = vectorHits.map((h, i) => asChunk(h, i + 1, null, 1 / (60 + i + 1)));
   else if (mode === 'keyword') ranked = keywordHits.map((h, i) => asChunk(h, null, i + 1, 1 / (60 + i + 1)));
   else {
-    ranked = reciprocalRankFusion([vectorHits, keywordHits]).map((f) =>
+    ranked = reciprocalRankFusion([vectorHits, keywordHits, topicHits, facetHits], { weights: [1, 1, 1, 1.5] }).map((f) =>
       asChunk(f.item, f.ranks[0] ?? null, f.ranks[1] ?? null, f.score),
     );
   }
@@ -93,9 +103,9 @@ export async function retrieve(tenantId: string, query: string, options: Retriev
   let recency: RetrievalResult['recency'] = null;
   const recent = mode === 'keyword' ? null : detectRecency(query);
   if (recent) {
-    const found = await recentHits(tenantId, recent.kind, queryVec, provider.model);
+    const found = await recentHits(tenantId, recent.kind, queryVec, provider.model, recent.count);
     if (found.hits.length) {
-      recency = { kind: recent.kind, pages: found.pages };
+      recency = { kind: recent.kind, pages: found.pages, ...(recent.asked ? { requested: recent.asked } : {}), ...(recent.list ? { list: true } : {}) };
       ranked = found.hits.map((h, i) => asChunk(h, null, null, 1 / (60 + i + 1)));
     }
   }
@@ -103,10 +113,14 @@ export async function retrieve(tenantId: string, query: string, options: Retriev
   // 4. take topK within the token budget (always keep at least the best chunk)
   const chunks: RetrievedChunk[] = [];
   let tokens = 0;
+  const seenDocs = new Set<string>();
   for (const c of ranked) {
     if (chunks.length >= (recency ? ranked.length : topK)) break;
-    if (chunks.length > 0 && tokens + c.tokenCount > maxContextTokens) continue;
+    // A list of pages must keep every page: the budget may trim a page's extra passages, never drop the page itself.
+    const firstOfPage = recency && !seenDocs.has(c.documentId);
+    if (chunks.length > 0 && tokens + c.tokenCount > maxContextTokens && !firstOfPage) continue;
     chunks.push(c);
+    seenDocs.add(c.documentId);
     tokens += c.tokenCount;
   }
 
@@ -132,7 +146,7 @@ export async function retrieve(tenantId: string, query: string, options: Retriev
       embeddingModel: provider.model,
       queryChars: query.length,
       ...timings,
-      candidates: { vector: vectorHits.length, keyword: keywordHits.length },
+      candidates: { vector: vectorHits.length, keyword: keywordHits.length, topic: topicHits.length, facet: facet ? { name: facet.name, hits: facetHits.length } : null },
       returned: chunks.length,
       documents: new Set(chunks.map((c) => c.documentId)).size,
       contextTokens: tokens,

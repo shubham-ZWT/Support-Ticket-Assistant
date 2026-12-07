@@ -50,6 +50,8 @@ model TenantConfig {
   version             Int
   tone                String
   instructions        String   @default("")
+  /// What the business does, in plain words. Tells the classifier what counts as in scope.
+  businessDescription String   @default("") @map("business_description")
   language            String   @default("en")
   alwaysEscalate      String[] @map("always_escalate")
   /// Where we email the client when a chat is handed to a human.

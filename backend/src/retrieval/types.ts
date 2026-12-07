@@ -51,7 +51,7 @@ export interface RetrievalResult {
   mode: SearchMode;
   chunks: RetrievedChunk[];
   /** Set when the question asked for the latest item of a kind and the pages were chosen by publish date, not similarity. */
-  recency?: { kind: string; pages: { title: string; publishedAt: string }[] } | null;
+  recency?: { kind: string; pages: { title: string; publishedAt: string }[]; /** How many pages the customer asked for, when they gave a number. */ requested?: number; /** The customer wants several items listed, not one described. */ list?: boolean } | null;
   /** Matching pages that have a web address, best first, from ALL fused candidates (not just the chunks sent to the model). */
   related: RelatedPage[];
   coverage: Coverage;

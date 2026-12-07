@@ -97,3 +97,47 @@ export function forCustomer(links: Links): Links {
     suggestions: links.suggestions.map((l) => ({ ...l, url: withUtm(l.url) })),
   };
 }
+
+// ---------------------------------------------------------------------------
+// "Give me the link for that"
+// ---------------------------------------------------------------------------
+
+const LINK_NOUN = /\b(links?|urls?|web\s?address|webpage|page|post|article|blog)\b/i;
+/** Points back at something already discussed ("for that", "this page", "the same one"). */
+const POINTS_BACK = /\b(for|of|about|to|on)\s+(that|this|it|those|them|the\s+same|the\s+above)\b|\b(that|this|the\s+same|the\s+above|previous|last)\s+(event|page|post|article|one|answer|link|topic|story)\b/i;
+const SHORT_LINK_ASK = /\b(send|give|share|provide|show|have)\b.*\b(links?|urls?)\b|\b(links?|urls?)\b.*\b(please|pls)\b/i;
+
+/**
+ * True when the customer is asking for the page behind what was just discussed, without naming anything new. Deliberately
+ * narrow: "link to your pricing page" names something else and goes through normal search instead.
+ */
+export function isLinkRequest(message: string): boolean {
+  const text = message.trim();
+  if (!text || text.length > 200 || !LINK_NOUN.test(text)) return false;
+  const words = text.split(/\s+/).length;
+  return POINTS_BACK.test(text) || (words <= 6 && SHORT_LINK_ASK.test(text));
+}
+
+/** The pages to hand back for a link request: the previous answer's own sources, or else its suggested reading. */
+export function linksForRequest(previous: Links | null): Links | null {
+  if (!previous) return null;
+  if (previous.sources.length) return { sources: previous.sources, suggestions: [] };
+  if (previous.suggestions.length) return { sources: [], suggestions: previous.suggestions };
+  return null;
+}
+
+/** The text above the links. Titles come from our own database. */
+export function linkRequestReply(links: Links): string {
+  const pages = links.sources.length ? links.sources : links.suggestions;
+  const first = pages[0]!.title;
+  return pages.length === 1
+    ? `Here is the page for that: "${first}". You'll find the link below, where you can read the full details.`
+    : `Here are the pages for that, starting with "${first}". You'll find the links below, where you can read the full details.`;
+}
+
+/** Closing line that points to the pages shown under an answer. Added by code after verification, only when there are sources. */
+export function withPagePointer(answer: string, links: Links): string {
+  if (!answer || links.sources.length === 0) return answer;
+  const line = links.sources.length === 1 ? 'You can read more about this on the page linked below.' : 'You can read more on the pages linked below.';
+  return `${answer}\n\n${line}`;
+}

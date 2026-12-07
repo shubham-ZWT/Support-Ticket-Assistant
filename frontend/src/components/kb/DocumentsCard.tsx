@@ -1,12 +1,24 @@
 'use client';
 
-import { BookOpen, Layers, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { BookOpen, ChevronLeft, ChevronRight, Layers, Search, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { fmtNum, timeAgo } from '@/lib/format';
 import type { KbDocument } from '@/lib/types';
 import { useChunks, useDocuments, useRemoveDocument } from '@/queries/kb';
-import { Badge, Button, EmptyState, ErrorNote, Modal, Section, Skeleton, Spinner } from '../ui';
+import { Badge, Button, EmptyState, ErrorNote, Input, Modal, Section, Select, Skeleton, Spinner } from '../ui';
 import { ChunkList } from './PreviewModal';
+
+const PAGE_SIZES = [10, 20, 50];
+
+/** The page's path (its slug), e.g. https://acme.com/blog/hello-world -> /blog/hello-world. */
+const slugOf = (url?: string | null) => {
+  if (!url) return '';
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
+};
 
 export function DocumentsCard({ tenantId, className }: { tenantId: string; className?: string }) {
   const { data, error, isLoading } = useDocuments(tenantId);
@@ -15,6 +27,26 @@ export function DocumentsCard({ tenantId, className }: { tenantId: string; class
   const [deleting, setDeleting] = useState<KbDocument | null>(null);
   const [busy, setBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<unknown>(null);
+
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(10);
+
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(query), 300);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  const needle = debouncedQuery.trim().toLowerCase();
+  const filtered = useMemo(
+    () => (data ?? []).filter((d) => !needle || d.title.toLowerCase().includes(needle) || slugOf(d.url).toLowerCase().includes(needle) || d.filename.toLowerCase().includes(needle)),
+    [data, needle],
+  );
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const current = Math.min(page, pageCount);
+  const rows = filtered.slice((current - 1) * pageSize, current * pageSize);
+  useEffect(() => setPage(1), [needle, pageSize]);
 
   const totals = data?.reduce((a, d) => ({ chunks: a.chunks + d.chunks, tokens: a.tokens + d.tokens }), { chunks: 0, tokens: 0 });
 
@@ -46,6 +78,14 @@ export function DocumentsCard({ tenantId, className }: { tenantId: string; class
           <Skeleton className="h-10" />
         </div>
       ) : data && data.length > 0 ? (
+        <>
+        <div className="relative mb-3">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted" />
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by title or slug" className="h-9 pl-8 text-[13.5px]" aria-label="Search documents" />
+        </div>
+        {filtered.length === 0 ? (
+          <EmptyState icon={<Search className="size-5" />} title="No matching documents" description={`Nothing matches "${debouncedQuery.trim()}".`} />
+        ) : (
         <div className="overflow-x-auto border-t border-border">
           <table className="w-full text-sm">
             <thead>
@@ -57,7 +97,7 @@ export function DocumentsCard({ tenantId, className }: { tenantId: string; class
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {data.map((d) => (
+              {rows.map((d) => (
                 <tr key={d.id} className="hover:bg-surface-2/40">
                   <td className="py-3 pr-4">
                     <p className="max-w-80 truncate font-medium">{d.title}</p>
@@ -90,6 +130,26 @@ export function DocumentsCard({ tenantId, className }: { tenantId: string; class
             </tbody>
           </table>
         </div>
+        )}
+        {filtered.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-[13.5px] text-muted">
+            <span>
+              {(current - 1) * pageSize + 1}–{Math.min(current * pageSize, filtered.length)} of {fmtNum(filtered.length)}
+              {needle ? ` (filtered from ${fmtNum(data.length)})` : ''}
+            </span>
+            <div className="flex items-center gap-2">
+              <Select className="w-28" value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} aria-label="Rows per page">
+                {PAGE_SIZES.map((n) => (
+                  <option key={n} value={n}>{n} / page</option>
+                ))}
+              </Select>
+              <Button size="sm" variant="ghost" icon={<ChevronLeft className="size-3.5" />} disabled={current <= 1} onClick={() => setPage(current - 1)} aria-label="Previous page" />
+              <span className="tabular-nums">{current} / {pageCount}</span>
+              <Button size="sm" variant="ghost" icon={<ChevronRight className="size-3.5" />} disabled={current >= pageCount} onClick={() => setPage(current + 1)} aria-label="Next page" />
+            </div>
+          </div>
+        ) : null}
+        </>
       ) : (
         <EmptyState icon={<BookOpen className="size-5" />} title="No documents yet" description="Upload a file above to build this tenant's knowledge base." />
       )}

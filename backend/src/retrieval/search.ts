@@ -103,3 +103,24 @@ export function keywordSearch(
     return rows.map(toHit);
   });
 }
+
+/**
+ * Nearest chunks among pages whose address path matches `pathPattern` (a case-insensitive regex). Used for questions
+ * whose answer lives on a conventional page (about, team, contact): their chunks are ranked by similarity to the
+ * question, but only among those pages, so articles that merely use similar words cannot crowd them out.
+ * Similarity is against the customer's own question, so it means the same thing as in every other search.
+ */
+export function pathSearch(tenantId: string, queryVec: number[], model: string, pathPattern: string, limit: number): Promise<Hit[]> {
+  const q = vectorLiteral(queryVec);
+  return withTenant(tenantId, async (tx) => {
+    const rows = await tx.$queryRaw<Row[]>`
+      SELECT c.id, c.document_id, d.title AS document_title, d.external_id AS document_filename, d.url AS document_url, d.kind AS document_kind, d.summary AS document_summary, d.published_at AS document_published_at,
+             c.heading_path, c.text, c.token_count, (1 - (c.embedding <=> ${q}::vector))::float8 AS similarity
+      FROM kb_chunks c JOIN kb_documents d ON d.id = c.document_id
+      WHERE c.tenant_id = ${tenantId}::uuid AND c.embedding_model = ${model} AND d.status = 'ready'
+        AND regexp_replace(COALESCE(d.url, ''), '^https?://[^/]+', '') ~* ${pathPattern}
+      ORDER BY c.embedding <=> ${q}::vector
+      LIMIT ${limit}`;
+    return rows.map(toHit);
+  });
+}

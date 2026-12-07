@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { answerQuestion } from '../src/chat/answer';
-import { forCustomer, pickSources, pickSuggestions, withUtm } from '../src/chat/links';
+import { chatTurn } from '../src/chat/conversation';
+import { forCustomer, isLinkRequest, pickSources, pickSuggestions, withPagePointer, withUtm } from '../src/chat/links';
 import { storeWebDocument } from '../src/crawl/store';
 import { prisma } from '../src/db/prisma';
 import { withTenant } from '../src/db/tenantContext';
@@ -8,7 +9,8 @@ import { checkOutput, type VerifiedCitation } from '../src/guardrails/outputChec
 import { chunkMarkdown } from '../src/ingest/chunker';
 import { getEmbeddingProvider } from '../src/llm/embeddings';
 import type { RelatedPage, RetrievedChunk } from '../src/retrieval/types';
-import { createTenant } from '../src/tenants/tenant.service';
+import { createTenant, saveWidgetConfig } from '../src/tenants/tenant.service';
+import { widgetConfigInput } from '../src/tenants/config.schema';
 import { classification, FakeLlm, generation, supported } from './helpers/fakeLlm';
 
 // ---------------------------------------------------------------------------
@@ -59,6 +61,15 @@ describe('sources', () => {
   });
 });
 
+describe('recognising a request for the link to what was just discussed', () => {
+  it('matches follow-ups that point back, and leaves requests that name something new to normal search', () => {
+    for (const m of ['can you provide me the event page link for that.', 'send me the link', 'link please', 'what is the url for this page?', 'give me the link for that event'])
+      expect(isLinkRequest(m), m).toBe(true);
+    for (const m of ['give me a link to your pricing page', 'how do I reset my password', 'what is the latest event?', 'where is your careers page located and what roles are open', ''])
+      expect(isLinkRequest(m), m).toBe(false);
+  });
+});
+
 describe('tagging links for the customer', () => {
   it('adds utm parameters, keeps existing query strings, and leaves odd schemes alone', () => {
     expect(withUtm('https://acme.com/a')).toBe('https://acme.com/a?utm_source=support_assistant&utm_medium=chat');
@@ -91,6 +102,7 @@ const cfg = {
   coverageThreshold: 0.1, // the offline test embedder scores relevant text ~0.15-0.4 and unrelated text near 0
   confidenceThreshold: 0.7,
   fallbackMessage: "I couldn't find this in our help documentation, so I'm passing you to our team.", // the platform default
+  businessDescription: 'Acme builds a public API and publishes engineering articles about it.',
 };
 const suffix = Date.now().toString(36);
 let tenantId: string;
@@ -192,5 +204,178 @@ describe('links in a chat answer', () => {
     } finally {
       await prisma.tenant.deleteMany({ where: { id: t.tenant.id } });
     }
+  });
+});
+
+
+describe('answers that stop mid-sentence', () => {
+  const withAnswer = (first: string, later?: string) => (req: { messages: { role: string; content: unknown }[] }, n: number) => ({ ...citeFirstSource()(req), answer: n === 1 ? first : (later ?? first) });
+
+  it('retries once, tells the model what went wrong, and sends the complete answer', async () => {
+    const llm = new FakeLlm({ classify: () => classification(), generate: withAnswer('Retry with exponential backoff and honour the', 'Retry with exponential backoff and honour the Retry-After header.'), ground: () => supported });
+    const r = await answerQuestion(tenantId, QUESTION, { llm });
+    expect(r.action).toBe('answer');
+    expect(llm.count('generate')).toBe(2);
+    expect(llm.count('ground')).toBe(1); // the cut-off draft never reached the judge
+    expect(String(llm.calls.filter((c) => c.purpose === 'generate')[1]!.messages.at(-1)!.content)).toContain('stopped in the middle of a sentence');
+    expect(r.reply).toContain('Retry-After header.');
+  });
+
+  it('if it happens twice, the unfinished tail is cut off and the rest still goes through the checks', async () => {
+    const llm = new FakeLlm({ classify: () => classification(), generate: withAnswer('Retry with exponential backoff. Then honour the'), ground: () => supported });
+    const r = await answerQuestion(tenantId, QUESTION, { llm });
+    expect(r.action).toBe('answer');
+    expect(r.reply.startsWith('Retry with exponential backoff.')).toBe(true);
+    expect(r.reply).not.toContain('Then honour the');
+    expect(String(llm.calls.find((c) => c.purpose === 'ground')!.messages.at(-1)!.content)).not.toContain('Then honour the');
+  });
+
+  it('forbids double quotes in the answer and records why each call stopped', async () => {
+    const llm = new FakeLlm({ classify: () => classification(), generate: citeFirstSource(), ground: () => supported });
+    const r = await answerQuestion(tenantId, QUESTION, { llm });
+    expect(llm.calls.find((c) => c.purpose === 'generate')!.system).toContain('Never use the double-quote character');
+    expect(r.guardrails.stopReasons).toEqual(['end_turn']);
+  });
+});
+
+describe('the message when an answer cannot be verified', () => {
+  it('says what happened (not "couldn\'t find this") and points to the pages, while still handing over', async () => {
+    const llm = new FakeLlm({ classify: () => classification(), generate: citeFirstSource(), ground: () => ({ supported: false, unsupported_claims: ['x'] }) });
+    const r = await answerQuestion(tenantId, QUESTION, { llm });
+    expect(r.action).toBe('escalate');
+    expect(r.reply).toContain("wasn't able to put together an answer I'm confident is accurate");
+    expect(r.reply).toContain('pages below may help');
+    expect(r.reply).not.toMatch(/couldn't find/i);
+    expect(r.links.suggestions.length).toBeGreaterThan(0);
+  });
+});
+
+describe('the closing pointer to the linked pages', () => {
+  const src = (n: number) => ({ sources: Array.from({ length: n }, (_, i) => ({ title: `P${i}`, url: `https://a.com/${i}`, kind: null })), suggestions: [] });
+  it('is added by code, only when the answer has source pages, and matches their number', () => {
+    expect(withPagePointer('Answer.', src(1))).toBe('Answer.\n\nYou can read more about this on the page linked below.');
+    expect(withPagePointer('Answer.', src(2))).toContain('pages linked below');
+    expect(withPagePointer('Answer.', src(0))).toBe('Answer.');
+    expect(withPagePointer('', src(1))).toBe('');
+  });
+
+  it('reaches the customer after the checks, and the judge never sees it (the regression: it was judged as an unsupported claim)', async () => {
+    const llm = new FakeLlm({ classify: () => classification(), generate: citeFirstSource(), ground: () => supported });
+    const r = await answerQuestion(tenantId, QUESTION, { llm });
+    expect(r.action).toBe('answer');
+    expect(r.reply).toMatch(/linked below\.$/);
+    expect(String(llm.calls.find((c) => c.purpose === 'ground')!.messages.at(-1)!.content)).not.toContain('linked below');
+  });
+});
+
+describe('what the model is told', () => {
+  it('gives the classifier the business description, and tells the generator to point to the linked page', async () => {
+    const llm = new FakeLlm({ classify: () => classification(), generate: citeFirstSource(), ground: () => supported });
+    await answerQuestion(tenantId, QUESTION, { llm });
+    const cls = llm.calls.find((c) => c.purpose === 'classify')!;
+    expect(cls.system).toContain('Acme builds a public API');
+    expect(cls.system).toContain('does not need to name Acme');
+    const gen = llm.calls.find((c) => c.purpose === 'generate')!;
+    // The model is not asked to write the "read more" line: code adds it after verification, so no judge can reject it.
+    expect(gen.system).not.toMatch(/read more/i);
+    expect(gen.system).toContain('never write a sentence about links');
+    expect(llm.calls.find((c) => c.purpose === 'ground')!.system).toContain('points the customer to linked pages');
+  });
+});
+
+describe('an "out of scope" verdict yields to the knowledge base', () => {
+  it('answers instead of declining when the classifier is wrong and retrieval clearly covers the question', async () => {
+    const llm = new FakeLlm({ classify: () => classification({ intent: 'out_of_scope' }), generate: citeFirstSource(), ground: () => supported });
+    const r = await answerQuestion(tenantId, QUESTION, { llm });
+    expect(r.action).toBe('answer');
+    expect(r.guardrails.inputFlags).toContain('scope_overruled_by_retrieval');
+  });
+
+  it('still declines a truly unrelated message, and always declines abuse and injection', async () => {
+    const off = new FakeLlm({ classify: () => classification({ intent: 'out_of_scope' }) });
+    expect((await answerQuestion(tenantId, 'who won the football world cup in 1998', { llm: off })).action).toBe('decline');
+    for (const intent of ['abuse', 'injection'] as const) {
+      const llm = new FakeLlm({ classify: () => classification({ intent }), generate: citeFirstSource(), ground: () => supported });
+      expect((await answerQuestion(tenantId, QUESTION, { llm })).action).toBe('decline');
+      expect(llm.count('generate')).toBe(0);
+    }
+  });
+});
+
+describe('"give me the link for that" in a conversation', () => {
+  it('returns the page from the previous answer with no model call, and falls back to normal search when there is nothing to link', async () => {
+    const first = await chatTurn(tenantId, { message: QUESTION }, { llm: new FakeLlm({ classify: () => classification(), generate: citeFirstSource(), ground: () => supported }) });
+    expect(first.links.sources.length).toBeGreaterThan(0);
+
+    const llm = new FakeLlm({});
+    const second = await chatTurn(tenantId, { conversationId: first.conversationId!, message: 'can you provide me the page link for that?' }, { llm });
+    expect(llm.calls).toHaveLength(0);
+    expect(second.action).toBe('answer');
+    expect(second.links.sources).toEqual(first.links.sources);
+    expect(second.reply).toContain(first.links.sources[0]!.title);
+    expect(second.reply).not.toMatch(/https?:/);
+
+    // First message of a conversation: no earlier page, so the request is searched like any other question.
+    const fresh = new FakeLlm({ classify: () => classification(), rewrite: () => ({ standalone_query: QUESTION }), generate: citeFirstSource(), ground: () => supported });
+    await chatTurn(tenantId, { message: 'link for that please' }, { llm: fresh });
+    expect(fresh.count('classify')).toBe(1);
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Follow-ups: do not ask what is already clear
+// ---------------------------------------------------------------------------
+
+const CAFETERIA_Q = 'what lunch does the office cafeteria serve, soup salad sandwiches';
+const turns = [
+  { role: 'user' as const, content: 'tell me about the office cafeteria' },
+  { role: 'assistant' as const, content: 'The cafeteria serves lunch on weekdays.' },
+];
+const asks = () => generation({ answerable: false, answer: '', citations: [], confidence: 0, follow_up_question: 'Which one do you mean?' });
+/** Asks a question first, then (if called again) answers from whatever source is first. */
+const asksThenAnswers = () => (req: { messages: { role: string; content: unknown }[] }, n: number) => (n === 1 ? asks() : citeFirstSource()(req));
+
+describe('clarifying questions in a conversation', () => {
+  it('answers over the one matching page instead of asking, when there is history', async () => {
+    const llm = new FakeLlm({ classify: () => classification(), rewrite: () => ({ standalone_query: CAFETERIA_Q }), generate: asksThenAnswers(), ground: () => supported });
+    const r = await answerQuestion(tenantId, 'and what do they serve?', { llm, history: { summary: '', turns } });
+
+    expect(r.action).toBe('answer');
+    expect(llm.count('generate')).toBe(2);
+    const retry = String(llm.calls.filter((c) => c.purpose === 'generate')[1]!.messages.at(-1)!.content);
+    expect(retry).toContain('Do not ask which item they mean');
+    expect(retry).toContain('Office cafeteria menu');
+  });
+
+  it('still asks on a first message, where nothing says what was meant', async () => {
+    const llm = new FakeLlm({ classify: () => classification(), generate: () => asks(), ground: () => supported });
+    const r = await answerQuestion(tenantId, CAFETERIA_Q, { llm });
+    expect(r.action).toBe('clarify');
+    expect(llm.count('generate')).toBe(1);
+  });
+
+  it('hands over to a person rather than ask twice in a row', async () => {
+    const llm = new FakeLlm({ classify: () => classification(), generate: () => asks(), ground: () => supported });
+    const r = await answerQuestion(tenantId, QUESTION, { llm, previousWasClarify: true });
+    expect(r.action).toBe('escalate');
+    expect(r.escalation?.reason).toBe('kb_does_not_answer');
+  });
+
+  it('tells the rewriter and the generator which pages the last answer came from', async () => {
+    const llm = new FakeLlm({ classify: () => classification(), rewrite: () => ({ standalone_query: QUESTION }), generate: citeFirstSource(), ground: () => supported });
+    await answerQuestion(tenantId, 'tell me more about that', { llm, history: { summary: '', turns }, discussing: ['API rate limits'] });
+    expect(String(llm.calls.find((c) => c.purpose === 'rewrite')!.messages[0]!.content)).toContain('- "API rate limits"');
+    expect(String(llm.calls.find((c) => c.purpose === 'generate')!.messages.at(-1)!.content)).toContain('<currently_discussing>');
+  });
+});
+
+describe('declining an off-topic message', () => {
+  it('suggests the tenant\'s own example questions', async () => {
+    await saveWidgetConfig(tenantId, widgetConfigInput.parse({ suggestedQuestions: ['How do I handle rate limits?', 'What is your retry guidance?'] }));
+    const llm = new FakeLlm({ classify: () => classification({ intent: 'out_of_scope' }) });
+    const r = await answerQuestion(tenantId, 'who won the football world cup in 1998', { llm });
+    expect(r.action).toBe('decline');
+    expect(r.reply).toContain('How do I handle rate limits?');
   });
 });

@@ -78,3 +78,26 @@ export function checkOutput(gen: Generation, sources: Source[], tenantInstructio
 
   return { ok: problems.length === 0, problems, citations };
 }
+
+// ---------------------------------------------------------------------------
+// Cut-off answers
+// ---------------------------------------------------------------------------
+
+/** A finished answer ends on punctuation, a closing bracket or quote, bold markup, or an emoji. Anything else was probably cut off. */
+export function looksTruncated(answer: string): boolean {
+  const t = answer.trimEnd();
+  if (!t) return false;
+  return !/[.!?…)\]"'”’*`]$|\p{Extended_Pictographic}$/u.test(t);
+}
+
+/**
+ * Cuts an answer back to its last finished sentence. A list marker such as "5." is not a sentence end. Returns an empty
+ * string when nothing usable remains, so the caller keeps the original and lets the fact-check decide.
+ */
+export function trimToLastSentence(answer: string): string {
+  const re = /(?<!(?:^|\s)\d{1,2})[.!?…](?:\*\*|["'”’)\]]*)(?=\s|$)/g;
+  let end = -1;
+  for (const m of answer.matchAll(re)) end = m.index! + m[0].length;
+  const out = end > 0 ? answer.slice(0, end).trimEnd() : '';
+  return out.length >= 20 ? out : '';
+}

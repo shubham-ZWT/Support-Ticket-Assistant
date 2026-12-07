@@ -15,6 +15,8 @@ export interface TenantConfig {
   version: number;
   tone: string;
   instructions: string;
+  /** What the business does, in plain words. Helps the assistant judge what is in scope. */
+  businessDescription: string;
   language: string;
   alwaysEscalate: string[];
   /** Who at the client is emailed when a chat is handed to a human. */
@@ -205,10 +207,21 @@ export interface RetrievalLog {
 
 export type ConversationStatus = 'active' | 'escalated' | 'closed';
 
+/** A page shown under an answer. Addresses come from the crawled site, never from the model. */
+export interface PageLink {
+  title: string;
+  url: string;
+  kind: string | null;
+  /** Suggested reading only: one line on what the page is about. */
+  description?: string | null;
+}
+
 export interface ChatResult {
   action: ChatAction;
   reply: string;
   citations: Citation[];
+  /** Pages the answer is built from, and other pages worth reading. */
+  links?: { sources: PageLink[]; suggestions: PageLink[] };
   confidence: number | null;
   escalation: Escalation | null;
   guardrails: {
@@ -217,6 +230,8 @@ export interface ChatResult {
     generationAttempts: number;
     outputProblems: string[];
     groundingChecked: boolean;
+    /** Why each generation call stopped (end_turn, max_tokens...). */
+    stopReasons?: string[];
   };
   usage: { inputTokens: number; outputTokens: number; llmCalls: number };
   timings: { totalMs: number; classifyMs?: number; rewriteMs?: number; retrieveMs?: number; generateMs?: number };

@@ -16,6 +16,7 @@ export function CreateTenantDialog({ open, onClose }: { open: boolean; onClose: 
   const [slugTouched, setSlugTouched] = useState(false);
   const [tone, setTone] = useState('Friendly, clear and concise. Plain language, no jargon.');
   const [instructions, setInstructions] = useState('');
+  const [about, setAbout] = useState('');
   const [language, setLanguage] = useState('en');
   const [topics, setTopics] = useState('');
   const [emails, setEmails] = useState('');
@@ -39,6 +40,7 @@ export function CreateTenantDialog({ open, onClose }: { open: boolean; onClose: 
         config: {
           tone: tone.trim(),
           instructions: instructions.trim(),
+          businessDescription: about.trim(),
           language: language.trim() || 'en',
           alwaysEscalate: topics.split(/[,\n]/).map((t) => t.trim()).filter(Boolean),
           escalationEmails: emails.split(/[,;\s]+/).map((t) => t.trim()).filter(Boolean),
@@ -97,6 +99,10 @@ export function CreateTenantDialog({ open, onClose }: { open: boolean; onClose: 
             />
           </Field>
         </div>
+
+        <Field label="What the business does" hint="One or two sentences. Helps the assistant tell what is on topic, e.g. that news and events posts count.">
+          <Textarea value={about} onChange={(e) => setAbout(e.target.value)} placeholder="A web development agency. We publish articles, company news and event write-ups." />
+        </Field>
 
         <Field label="Tone of voice" hint="How the assistant should sound">
           <Input value={tone} onChange={(e) => setTone(e.target.value)} />
