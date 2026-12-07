@@ -42,6 +42,7 @@ declare global {
       open: () => void;
       close: () => void;
       toggle: () => void;
+      setOffset: (x: number, y: number) => void;
       destroy: () => void;
       /** Set by the panel bundle once it has loaded. */
       _mountPanel?: (ctx: PanelContext) => PanelHandle;

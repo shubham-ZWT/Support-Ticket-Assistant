@@ -163,7 +163,7 @@ function css(c: WidgetConfig, onPrimary: string): string {
   const dark = '--bg:#17171a;--fg:#f2f2f0;--muted:#9a9aa3;--line:#2a2a30;--soft:#222226;--err:#f58a80;--errbg:#2c1412;';
   return `
 .p{${light}--pri:${c.primaryColor};--onpri:${onPrimary};
-position:fixed;bottom:88px;${edge}:20px;width:380px;max-width:calc(100vw - 32px);height:min(640px,calc(100vh - 112px));
+position:fixed;bottom:calc(88px + var(--sa-y,0px));${edge}:calc(20px + var(--sa-x,0px));width:380px;max-width:calc(100vw - 32px);height:min(640px,calc(100vh - 112px - var(--sa-y,0px)));
 display:flex;flex-direction:column;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:16px;overflow:hidden;
 box-shadow:0 2px 8px rgba(0,0,0,.08),0 24px 48px -12px rgba(0,0,0,.28);
 font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;letter-spacing:normal;word-spacing:normal;
@@ -227,7 +227,7 @@ transition:opacity .2s ease,transform .2s ease,visibility 0s linear .2s}
 .dots i:nth-child(2){animation-delay:.15s}.dots i:nth-child(3){animation-delay:.3s}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .f{display:flex;align-items:flex-end;gap:8px;padding:10px 12px;border-top:1px solid var(--line)}
-.f textarea{flex:1;resize:none;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:12px;padding:9px 12px;font:inherit;line-height:1.4;max-height:120px;min-height:38px;outline:none}
+.f textarea{flex:1;resize:none;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:12px;padding:9px 12px;font:inherit;line-height:1.4;max-height:120px;min-height:38px;overflow-y:hidden;outline:none}
 .f textarea::placeholder{color:var(--muted)}
 .f textarea:focus{border-color:var(--pri);box-shadow:0 0 0 3px color-mix(in srgb,var(--pri) 18%,transparent)}
 .s{width:38px;height:38px;flex:none;border:0;border-radius:12px;background:var(--pri);color:var(--onpri);display:flex;align-items:center;justify-content:center;cursor:pointer;transition:opacity .15s}
@@ -653,7 +653,12 @@ function mount(ctx: PanelContext): PanelHandle {
   // ---- input ----
   function resize() {
     input.style.height = 'auto';
-    input.style.height = Math.min(input.scrollHeight, 120) + 'px';
+    // scrollHeight leaves out the border, so add it back; otherwise the box is a hair too short and shows a scrollbar.
+    const border = input.offsetHeight - input.clientHeight;
+    const wanted = input.scrollHeight + border;
+    input.style.height = Math.min(wanted, 120) + 'px';
+    // The scrollbar appears only once the text is taller than the box can grow.
+    input.style.overflowY = wanted > 120 ? 'auto' : 'hidden';
   }
   input.addEventListener('input', () => {
     resize();

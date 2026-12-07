@@ -22,6 +22,18 @@ declare const __PANEL_FILE__: string;
     const scriptUrl = new URL(script.src, location.href);
     const apiBase = (script.getAttribute('data-api') || scriptUrl.origin).replace(/\/+$/, '');
     const panelUrl = new URL('widget/' + __PANEL_FILE__, scriptUrl).href;
+    // Placement set by the site owner on the script tag; each one overrides the tenant's saved setting.
+    //   data-position="left|right"  data-offset-x="24"  data-offset-y="90" (pixels, away from that corner)  data-z-index="9999"
+    const px = (name: string, max: number) => {
+      const n = Number(script.getAttribute(name));
+      return script.hasAttribute(name) && Number.isFinite(n) ? Math.min(max, Math.max(0, Math.round(n))) : null;
+    };
+    const placement = {
+      position: script.getAttribute('data-position') === 'left' ? ('left' as const) : script.getAttribute('data-position') === 'right' ? ('right' as const) : null,
+      x: px('data-offset-x', 800),
+      y: px('data-offset-y', 800),
+      z: px('data-z-index', 2147483646),
+    };
 
     let host: HTMLElement | null = null;
     let launcher: HTMLButtonElement | null = null;
@@ -35,6 +47,11 @@ declare const __PANEL_FILE__: string;
       open: () => void show(true),
       close: () => void show(false),
       toggle: () => void show(!isOpen),
+      /** Moves the widget away from its corner at any time, e.g. when the site shows a cookie bar: setOffset(0, 80). */
+      setOffset: (x: number, y: number) => {
+        host?.style.setProperty('--sa-x', Math.max(0, Math.round(x) || 0) + 'px');
+        host?.style.setProperty('--sa-y', Math.max(0, Math.round(y) || 0) + 'px');
+      },
       destroy,
     };
 
@@ -92,16 +109,20 @@ declare const __PANEL_FILE__: string;
     }
 
     function render(c: WidgetConfig) {
+      if (placement.position) c = { ...c, position: placement.position };
       config = c;
       host = document.createElement('div');
       host.id = 'support-assistant-widget';
       // `all: initial` stops the host page's CSS reaching the host element; the Shadow DOM protects the rest.
-      host.style.cssText = 'all:initial;position:fixed;z-index:2147483000;bottom:0;' + c.position + ':0;width:0;height:0;';
+      host.style.cssText = 'all:initial;position:fixed;z-index:' + (placement.z ?? 2147483000) + ';bottom:0;' + c.position + ':0;width:0;height:0;';
+      // The offsets are CSS variables, so the launcher and the panel (both inside the shadow root) move together.
+      if (placement.x !== null) host.style.setProperty('--sa-x', placement.x + 'px');
+      if (placement.y !== null) host.style.setProperty('--sa-y', placement.y + 'px');
       const root = host.attachShadow({ mode: 'open' });
       const edge = c.position === 'left' ? 'left' : 'right';
       root.innerHTML =
         '<style>' +
-        '.l{position:fixed;bottom:calc(max(20px,env(safe-area-inset-bottom,0px)) + var(--dy,0px));' + edge + ':calc(max(20px,env(safe-area-inset-' + edge + ',0px)) + var(--dx,0px));width:56px;height:56px;border-radius:50%;border:0;padding:0;cursor:pointer;' +
+        '.l{position:fixed;bottom:calc(max(20px,env(safe-area-inset-bottom,0px)) + var(--dy,0px) + var(--sa-y,0px));' + edge + ':calc(max(20px,env(safe-area-inset-' + edge + ',0px)) + var(--dx,0px) + var(--sa-x,0px));width:56px;height:56px;border-radius:50%;border:0;padding:0;cursor:pointer;' +
         'background:' + c.primaryColor + ';color:' + contrast(c.primaryColor) + ';display:flex;align-items:center;justify-content:center;' +
         'box-shadow:0 2px 6px rgba(0,0,0,.16),0 8px 24px -4px rgba(0,0,0,.28);transition:transform .18s ease,opacity .25s ease;' +
         'animation:in .3s ease both;-webkit-tap-highlight-color:transparent}' +

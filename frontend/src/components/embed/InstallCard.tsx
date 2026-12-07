@@ -97,6 +97,15 @@ export function InstallCard({ tenantId }: { tenantId: string }) {
                 Paste this just before the closing <code className="font-mono">&lt;/body&gt;</code> tag on every page that should show the chat.
               </p>
               <Code>{snippet}</Code>
+              <Notice tone="accent">
+                <p className="mb-1 font-semibold">Something already in that corner?</p>
+                <p>
+                  Set the side in the <span className="font-medium">Appearance</span> card below (Position). To lift the chat higher, add these to the script tag:{' '}
+                  <code className="font-mono">data-offset-y=&quot;90&quot;</code>, <code className="font-mono">data-offset-x=&quot;24&quot;</code> or{' '}
+                  <code className="font-mono">data-position=&quot;left&quot;</code> (pixels away from the corner; the chat window moves with the button). From the page&apos;s own code, call{' '}
+                  <code className="font-mono">SupportAssistant.setOffset(0, 80)</code> at any time, for example while a cookie bar is showing.
+                </p>
+              </Notice>
             </>
           ) : null}
 
