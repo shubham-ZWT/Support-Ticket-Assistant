@@ -96,7 +96,7 @@ Three roles, one tenant per user:
 
 - **Parsers** (`src/ingest/parsers`): all produce Markdown. DOCX via mammoth (tables rebuilt with row/col spans); PDF via pdfjs with layout heuristics (headings from font size, table detection, header/footer removal). Scanned PDFs are rejected (no OCR yet).
 - **Chunker** (`src/ingest/chunker.ts`): ~400-token chunks split on headings, then paragraphs/sentences; tables and code are never cut mid-structure; big tables split by rows with the header repeated; ~60-token overlap only when prose is split; tiny subsections fold into their parent.
-- **Embeddings** (`src/llm/embeddings`): `EMBEDDING_PROVIDER=voyage|openai|local`, all 1024-dim. `local` is an offline lexical stand-in for dev/tests only.
+- **Embeddings** (`src/llm/embeddings`): `EMBEDDING_PROVIDER=voyage|openai|gemini|openai-compatible|local`. The vector column is 1024-dim: a 1024-dim model is used as is, a smaller one (nomic = 768) is zero-padded, a larger one is refused. `openai-compatible` talks to any `/v1/embeddings` server, e.g. the bundled Hugging Face Text Embeddings Inference container (`docker compose --profile embeddings up -d embeddings`, default `nomic-ai/nomic-embed-text-v1.5`; `BAAI/bge-m3` is the stronger drop-in). Models that need prefixes (nomic, e5) use `EMBEDDING_DOCUMENT_PREFIX` / `EMBEDDING_QUERY_PREFIX`. `local` is an offline lexical stand-in for dev/tests only. **Switching models means re-crawling / re-uploading every source**: chunks remember their model and search ignores the rest.
 - **Re-sync**: content hash includes chunker version and embedding model, so unchanged files are skipped and tuning triggers re-ingest.
 
 ## Retrieval
@@ -106,6 +106,10 @@ Three roles, one tenant per user:
 - **Vector**: pgvector cosine over HNSW, restricted to the tenant and to chunks embedded with the *current* model. Iterative scan is enabled so small tenants still get full results from the shared index.
 - **Keyword**: Postgres full-text, terms ORed (a natural-language question would match nothing if ANDed), ranked with `ts_rank_cd`.
 - **Fusion**: Reciprocal Rank Fusion (`1/(60+rank)` summed over lists). Rank-based, so no score normalisation.
+- **Brand-neutral keyword search** (`src/retrieval/queryShaping.ts`): in a tenant's own knowledge base almost every page repeats the company name, so a question that is mostly that name matches the wrong pages. The tenant's name is removed and the keyword search is run a second time; that list is fused in.
+- **Company-facts pages**: questions about who founded/owns/runs the company, contact details or "about us" also search pages whose address contains `about`, `team`, `leadership`, `contact` and similar (`pathSearch`), as an extra fused list. Similarity is always measured against the customer's own question, so the coverage gate means the same thing for every list.
+- **Latest / past N pages**: "the latest event", "the past 5 events" are chosen by publish date, not similarity (`src/retrieval/recency.ts`). A list question is answered from the database with no generation (`src/chat/catalogue.ts`).
+- **Wider retry**: if the model says the sources do not answer, the search is repeated once with twice the passages and candidates, and the model answers only if that found chunks it had not seen (turn flag `retrieval_widened`).
 - **Coverage gate**: uses the raw cosine similarity of the best returned chunk against the tenant's `coverageThreshold`. It never uses the fused score, which is only relative.
 - **Calibrate the threshold per embedding model.** Similarity scales differ between models; the default 0.35 is a placeholder. Run the eval harness after changing models.
 
@@ -130,6 +134,10 @@ message -> sanitise + injection flags -> [ classify (Haiku) || retrieve ] -> dec
 - **Output guardrails** (deterministic): every citation must name a provided source and its quote must appear verbatim in that source; no internal markup, secrets, or verbatim tenant instructions. Then an LLM grounding judge checks every claim against the cited text. Anything unverified is never sent.
 - **Always-escalate topics**: four built-in safety topics (security incident, legal, account takeover, data loss) plus the tenant's own list. A tenant can add topics but never remove the built-in ones.
 - **Untrusted input**: customer text and KB text are wrapped in delimiters, stripped of look-alike delimiters, and the prompt states they are data. Prompts contain no secrets.
+- **Links**: the app, not the model, attaches page links under an answer (sources, then related pages), and appends a fixed "read more on the page linked below" line after the answer is verified (the grounding judge never sees it). Link requests ("send me the link") reuse the previous answer's links with no model call. Addresses always come from the database.
+- **Conversation focus** (`src/chat/focus.ts`): the pages just discussed are passed as `<currently_discussing>` so "that event" resolves; when the model asks a needless clarifying question and one page clearly matches, it answers once over that page. Two clarifying questions in a row hand off to a person.
+- **Scope**: each tenant has a `businessDescription` (Settings) and optional widget suggested questions. The classifier knows the assistant already speaks for the company, and a strong retrieval match can overrule an "out of scope" verdict (never for abuse or injection).
+- **Truncation**: a draft that stops mid-sentence is retried once, then trimmed to the last finished sentence; the stop reason of every model call is logged and shown in the Playground inspector.
 - KB gaps are logged (PII masked) whenever the KB cannot answer.
 - Tests run the whole pipeline with a scripted fake LLM (`tests/helpers/fakeLlm.ts`).
 
@@ -160,6 +168,20 @@ Playground chats never email the client automatically, so testing cannot reach a
 ## Migrations: read this
 
 `prisma migrate dev` cannot model the HNSW/GIN indexes or the generated `tsv` column and will try to DROP them. Always use `--create-only`, delete those statements from the generated SQL, then apply with `prisma migrate deploy`.
+
+## Embedding the widget
+
+One line before `</body>`; the Install card in the admin panel shows it with the tenant's key. Optional attributes on the same tag, for sites that already have something in that corner:
+
+```html
+<script src="https://api.example.com/widget.js" data-key="pk_..." async
+        data-position="right"   <!-- left | right, overrides the saved setting -->
+        data-offset-x="24"      <!-- pixels away from the side -->
+        data-offset-y="90"      <!-- pixels above the bottom; the chat window moves with the button -->
+        data-z-index="9999"></script>
+```
+
+From the page's own code: `SupportAssistant.setOffset(0, 80)` (for example while a cookie bar shows), `open()`, `close()`, `toggle()`, `destroy()`. The widget is built with `npm run widget:build` (run automatically by `npm run dev` and `npm run build`); `public/` is generated and not committed.
 
 ## Roadmap
 
